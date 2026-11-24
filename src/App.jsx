@@ -3,11 +3,13 @@ import { useEffect, useState, useCallback, createContext, useContext } from 'rea
 import Papa from 'papaparse'
 import { supabase } from './supabase'
 import { TRANSLATIONS } from './i18n'
+import { THEME_CSS } from './theme'
 import Support from './Support' // must match the file name Support.jsx exactly (capital S): Vercel is case-sensitive
 
 const TIERS = [[1700, 0], [1800, 100], [1900, 200], [2000, 300], [2100, 400], [2200, 500]]
 const peso = (n) => '₱' + Number(n || 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 const todayPH = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' })
+const CALL_TEL = '+639176805377'
 
 function workDate(s) {
   if (!s) return null
@@ -28,6 +30,66 @@ const pick = (row, start) => {
 const LangContext = createContext()
 const useLang = () => useContext(LangContext)
 
+/* ---------- small local copy (greeting + nav) ---------- */
+const COPY = {
+  en: {
+    greet: ['Good morning', 'Good afternoon', 'Good evening'],
+    hello: 'Hello',
+    sub: 'Make today productive and hit your quota.',
+    nav: { home: 'Home', tiers: 'Tiers', help: 'Help', profile: 'Profile' },
+    call: 'Call customer service',
+    signOut: 'Sign out',
+  },
+  tl: {
+    greet: ['Magandang umaga', 'Magandang hapon', 'Magandang gabi'],
+    hello: 'Kumusta',
+    sub: 'Gawing produktibo ang araw mo at abutin ang quota.',
+    nav: { home: 'Home', tiers: 'Tiers', help: 'Tulong', profile: 'Profile' },
+    call: 'Tawagan ang customer service',
+    signOut: 'Mag-sign out',
+  },
+  ceb: {
+    greet: ['Maayong buntag', 'Maayong hapon', 'Maayong gabii'],
+    hello: 'Kumusta',
+    sub: 'Himoa nga produktibo ang adlaw ug maabot ang quota.',
+    nav: { home: 'Home', tiers: 'Tiers', help: 'Tabang', profile: 'Profile' },
+    call: 'Tawag sa customer service',
+    signOut: 'Mag-sign out',
+  },
+}
+const phHour = () =>
+  Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Manila', hour: 'numeric', hourCycle: 'h23' }).format(new Date()))
+const greetIdx = () => { const h = phHour(); return h < 12 ? 0 : h < 18 ? 1 : 2 }
+
+/* ---------- icons (inline SVG, no extra dependency) ---------- */
+const PATHS = {
+  home: <><path d="M3 11.5L12 4l9 7.5" /><path d="M5 10v10h5v-6h4v6h5V10" /></>,
+  list: <><path d="M8 6h13M8 12h13M8 18h13" /><path d="M3 6h.01M3 12h.01M3 18h.01" /></>,
+  help: <><path d="M4 14v-2a8 8 0 0116 0v2" /><rect x="2" y="14" width="5" height="7" rx="2" /><rect x="17" y="14" width="5" height="7" rx="2" /></>,
+  user: <><circle cx="12" cy="8" r="4" /><path d="M4 21a8 8 0 0116 0" /></>,
+  phone: <path d="M22 16.9v3a2 2 0 01-2.2 2 19.8 19.8 0 01-8.6-3.1 19.5 19.5 0 01-6-6A19.8 19.8 0 012.1 4.2 2 2 0 014.1 2h3a2 2 0 012 1.7c.1 1 .4 1.9.7 2.8a2 2 0 01-.5 2.1L8.1 9.9a16 16 0 006 6l1.3-1.3a2 2 0 012.1-.4c.9.3 1.8.6 2.8.7a2 2 0 011.7 2z" />,
+  plus: <path d="M12 5v14M5 12h14" />,
+  users: <><circle cx="9" cy="8" r="4" /><path d="M2 21a7 7 0 0114 0" /><path d="M16 4a4 4 0 010 8M22 21a7 7 0 00-4-6.3" /></>,
+  upload: <><path d="M12 16V4M6 10l6-6 6 6" /><path d="M4 20h16" /></>,
+  flame: <path d="M12 22c4 0 7-2.8 7-7 0-3-2-5-3.5-7C14.5 10 14 11 13 11c0-3-1-6-4-9-.5 3-4 5.5-4 12 0 4.5 3 8 7 8z" />,
+  pin: <><path d="M12 22s7-6.2 7-12a7 7 0 10-14 0c0 5.8 7 12 7 12z" /><circle cx="12" cy="10" r="2.5" /></>,
+  package: <><path d="M21 8l-9-5-9 5v8l9 5 9-5V8z" /><path d="M3 8l9 5 9-5M12 13v8" /></>,
+  wallet: <><path d="M3 7a2 2 0 012-2h13v4" /><path d="M3 7v11a2 2 0 002 2h15V9H5a2 2 0 01-2-2z" /><circle cx="16" cy="14.5" r="1" /></>,
+  star: <path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9L12 3z" />,
+  car: <><path d="M3 13l2-6a2 2 0 011.9-1.4h10.2A2 2 0 0119 7l2 6v4H3v-4z" /><circle cx="7.5" cy="17" r="1.5" /><circle cx="16.5" cy="17" r="1.5" /></>,
+  sun: <><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" /></>,
+  moon: <path d="M21 13A9 9 0 1111 3a7 7 0 0010 10z" />,
+  chevron: <path d="M9 6l6 6-6 6" />,
+  logout: <><path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4" /><path d="M16 17l5-5-5-5M21 12H9" /></>,
+  target: <><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="5" /><circle cx="12" cy="12" r="1" /></>,
+}
+function Icon({ name, size = 22 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+      strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{PATHS[name]}</svg>
+  )
+}
+
 /* ---------- theme ---------- */
 function useTheme() {
   const [theme, setTheme] = useState(() => localStorage.getItem('theme') || 'light')
@@ -43,16 +105,17 @@ function ThemeToggle({ theme, setTheme }) {
     <button
       className="icon ghost"
       title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+      aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
       onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
     >
-      {theme === 'dark' ? '☀️' : '🌙'}
+      <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={18} />
     </button>
   )
 }
 
 function LangToggle({ lang, setLang }) {
   return (
-    <select value={lang} onChange={(e) => setLang(e.target.value)} style={{ width: 'auto', padding: '6px 12px', borderRadius: '999px', fontSize: '14px', fontWeight: '600' }}>
+    <select className="lang-select" aria-label="Language" value={lang} onChange={(e) => setLang(e.target.value)}>
       <option value="en">EN</option>
       <option value="tl">TL</option>
       <option value="ceb">CEB</option>
@@ -130,9 +193,9 @@ function UploadStatus({ refreshKey }) {
           <strong>{overdue ? 'Upload overdue' : state === 'soon' ? 'Upload due soon' : 'Data is up to date'}</strong>
           <span className="muted small">Last upload {at} ({ago})</span>
         </div>
-        <span className="timer sync-timer">{overdue ? `+${hms(-left)} late` : `Next in ${hms(left)}`}</span>
+        <span className="sync-timer">{overdue ? `+${hms(-left)} late` : `Next in ${hms(left)}`}</span>
       </div>
-      <div className="bar sync-bar"><i style={{ width: pct + '%' }} /></div>
+      <div className="sync-bar"><i style={{ width: pct + '%' }} /></div>
     </section>
   )
 }
@@ -140,20 +203,62 @@ function UploadStatus({ refreshKey }) {
 /* ---------- small shared pieces ---------- */
 function Logo() { return <span className="logo" aria-hidden="true">🚕</span> }
 
-function Stat({ icon, label, value }) {
+function Avatar({ name, size = 'lg' }) {
+  const initial = (name || '?').trim().charAt(0).toUpperCase() || '?'
+  return <span className={`avatar ${size}`} aria-hidden="true">{initial}</span>
+}
+
+function Greeting({ lang, name, sub }) {
+  const c = COPY[lang] || COPY.en
+  return (
+    <section className="greet">
+      <div className="greet-copy">
+        <span className="greet-kicker">{c.greet[greetIdx()]}</span>
+        <h1>{c.hello}, {name} <span aria-hidden="true">👋</span></h1>
+        <p>{sub}</p>
+      </div>
+      <Avatar name={name} size="lg" />
+    </section>
+  )
+}
+
+function Stat({ icon, tone, label, value, sub }) {
   return (
     <div className="card stat">
-      <span className="ico" aria-hidden="true">{icon}</span>
-      <div>
-        <span className="muted">{label}</span>
-        <strong>{value}</strong>
-      </div>
+      <span className={`ico ${tone || ''}`} aria-hidden="true"><Icon name={icon} size={20} /></span>
+      <strong>{value}</strong>
+      <span className="muted">{label}</span>
+      {sub && <small className="muted">{sub}</small>}
     </div>
   )
 }
 
+/* sticky top nav: items split around an optional centre action (fab) */
+function BottomNav({ items, active, onSelect, fab }) {
+  const mid = Math.ceil(items.length / 2)
+  const render = (it) => (
+    <button
+      key={it.id}
+      type="button"
+      className={'nav-item' + (active === it.id ? ' on' : '')}
+      aria-current={active === it.id ? 'page' : undefined}
+      onClick={() => onSelect(it.id)}
+    >
+      <Icon name={it.icon} size={22} />
+      <span className="nav-label">{it.label}</span>
+    </button>
+  )
+  return (
+    <nav className="top-nav">
+      {items.slice(0, mid).map(render)}
+      {fab}
+      {items.slice(mid).map(render)}
+    </nav>
+  )
+}
+
 /* ---------- app shell ---------- */
-export default function App() {
+function AppInner() {
   const [session, setSession] = useState(undefined)
   const [profile, setProfile] = useState(null)
   const [theme, setTheme] = useTheme()
@@ -183,20 +288,21 @@ export default function App() {
         <header className="top">
           <div className="who">
             <Logo />
-            <div>
-              <h1>{isAdmin ? 'Admin' : profile.full_name || 'Driver'}</h1>
-              {profile.sap_profile_id && <span className="muted">ID {profile.sap_profile_id}</span>}
-            </div>
+            <span className="who-name">NEMINTSCO-GSM</span>
           </div>
           <div className="top-right">
             <LangToggle lang={lang} setLang={setLang} />
             <ThemeToggle theme={theme} setTheme={setTheme} />
-            <button className="ghost" onClick={() => supabase.auth.signOut()}>Sign out</button>
+            {isAdmin && (
+              <button className="icon ghost" title="Sign out" aria-label="Sign out" onClick={() => supabase.auth.signOut()}>
+                <Icon name="logout" size={18} />
+              </button>
+            )}
           </div>
         </header>
         {profile.missing
           ? <p className="card">Your account isn't set up yet. Please contact your dispatcher.</p>
-          : isAdmin ? <Admin /> : <Driver profile={profile} lang={lang} />}
+          : isAdmin ? <Admin lang={lang} /> : <Driver profile={profile} lang={lang} />}
       </main>
     </LangContext.Provider>
   )
@@ -239,6 +345,8 @@ function Login({ theme, setTheme, lang, setLang }) {
 /* ---------- driver ---------- */
 function Driver({ profile, lang }) {
   const t = useLang()
+  const c = COPY[lang] || COPY.en
+  const [tab, setTab] = useState('home')
   const [date, setDate] = useState(todayPH())
   const [rows, setRows] = useState([])
   const [history, setHistory] = useState([])
@@ -293,79 +401,139 @@ function Driver({ profile, lang }) {
     else if (i > 0) break
   }
 
+  const name = profile.full_name || 'Driver'
+
+  const tiersCard = (cls = '') => (
+    <section className={`card tiers-card ${cls}`}>
+      <h2>{t.tiers}</h2>
+      <ul className="tiers">
+        {[...TIERS].reverse().map(([min, b]) => {
+          const on = earn >= min
+          return (
+            <li key={min} className={on ? 'on' : ''}>
+              <span className="check" aria-hidden="true">{on ? '✓' : ''}</span>
+              <div>
+                <b>{min === 2200 ? '₱2,200 and above' : peso(min).replace('.00', '')}</b>
+                <small>{b === 500 ? '₱500 basic' : b === 0 ? '₱0' : `${peso(b).replace('.00', '')} basic + ${peso(500 - b).replace('.00', '')} cash advance`}</small>
+              </div>
+            </li>
+          )
+        })}
+      </ul>
+      <p className="muted small">{t.cashAdvance}</p>
+    </section>
+  )
+
   return (
     <>
-      <label className="date">Date<input type="date" value={date} max={todayPH()} onChange={(e) => setDate(e.target.value)} /></label>
+      <BottomNav
+        active={tab}
+        onSelect={setTab}
+        items={[
+          { id: 'home', icon: 'home', label: c.nav.home },
+          { id: 'tiers', icon: 'list', label: c.nav.tiers },
+          { id: 'help', icon: 'help', label: c.nav.help },
+          { id: 'profile', icon: 'user', label: c.nav.profile },
+        ]}
+        fab={<a className="fab" href={`tel:${CALL_TEL}`} aria-label={c.call} title={c.call}><Icon name="phone" size={26} /></a>}
+      />
+      <Greeting lang={lang} name={name} sub={c.sub} />
 
-      <section className="stats" style={{ marginBottom: 14 }}>
-        <Stat icon="🔥" label={t.streak} value={`${streak} ${t.daysHit}`} />
-      </section>
+      {tab === 'home' && (
+        <>
+          <label className="date">Date<input type="date" value={date} max={todayPH()} onChange={(e) => setDate(e.target.value)} /></label>
 
-      <div className="driver-grid">
-        <div className="col">
-          <section className="card hero">
-            <div className="hero-top">
-              <span className="chip">{t.dailyQuest}</span>
-              <span className="timer">⏱ {isToday ? hms(left) : t.dayClosed}</span>
-            </div>
-            <span className="muted">{t.earnings}</span>
-            <strong className="big">{peso(earn)}</strong>
-            <div className="bar" role="progressbar" aria-valuemin="0" aria-valuemax="2200" aria-valuenow={Math.min(earn, 2200)}>
-              <i style={{ width: pct + '%' }} />
-            </div>
-            <p className="goal">
-              {next ? <>Earn <b>{peso(next[0] - earn)}</b> {t.earnMore} {peso(next[1])} {t.basicRate}</>
-                : <>{t.topTier}</>}
-            </p>
-            <p className="reward">
-              <span className="coin" aria-hidden="true">₱</span>
-              {basic > 0 ? `${t.basicRateNow} ${peso(basic)}` : t.unlockFirst}
-            </p>
-          </section>
           <section className="stats">
-            <Stat icon="📍" label={t.distance} value={`${km.toFixed(1)} km`} />
-            <Stat icon="📦" label={t.trips} value={rows.length} />
+            <Stat icon="package" tone="violet" label={t.trips} value={rows.length} />
+            <Stat icon="pin" tone="blue" label={t.distance} value={`${km.toFixed(1)} km`} />
+            <Stat icon="flame" tone="orange" label={t.streak} value={streak} sub={t.daysHit} />
           </section>
-        </div>
-        <section className="card tiers-card">
-          <h2>{t.tiers}</h2>
-          <ul className="tiers">
-            {[...TIERS].reverse().map(([min, b]) => {
-              const on = earn >= min
-              return (
-                <li key={min} className={on ? 'on' : ''}>
-                  <span>{min === 2200 ? '₱2,200 and above' : peso(min).replace('.00', '')}</span>
-                  <span>{b === 500 ? '₱500 basic' : b === 0 ? '₱0' : `${peso(b).replace('.00', '')} basic + ${peso(500 - b).replace('.00', '')} cash advance`}</span>
-                </li>
-              )
-            })}
-          </ul>
-          <p className="muted small">{t.cashAdvance}</p>
+
+          <div className="driver-grid">
+            <section className="card hero">
+              <svg className="hero-art" viewBox="0 0 200 120" aria-hidden="true">
+                <path d="M0 120L70 28l32 42 24-30 74 80z" fill="rgba(255,255,255,.16)" />
+                <path d="M70 120l52-58 30 34 48 24z" fill="rgba(255,255,255,.12)" />
+              </svg>
+              <div className="hero-top">
+                <span className="chip"><Icon name="target" size={14} /> {t.dailyQuest}</span>
+                <span className="timer">⏱ {isToday ? hms(left) : t.dayClosed}</span>
+              </div>
+              <span className="hero-sub">{t.earnings}</span>
+              <strong className="big">{peso(earn)}</strong>
+              <button type="button" className="hero-go" aria-label={t.tiers} onClick={() => setTab('tiers')}>
+                <Icon name="chevron" size={22} />
+              </button>
+              <div className="bar-row">
+                <div className="bar" role="progressbar" aria-valuemin="0" aria-valuemax="2200" aria-valuenow={Math.min(earn, 2200)}>
+                  <i style={{ width: pct + '%' }} />
+                </div>
+                <span>{Math.round(pct)}%</span>
+              </div>
+              <p className="goal">
+                {next ? <>Earn <b>{peso(next[0] - earn)}</b> {t.earnMore} {peso(next[1])} {t.basicRate}</>
+                  : <>{t.topTier}</>}
+              </p>
+              <p className="reward">
+                <span className="coin" aria-hidden="true">₱</span>
+                {basic > 0 ? `${t.basicRateNow} ${peso(basic)}` : t.unlockFirst}
+              </p>
+            </section>
+            {tiersCard('desktop-only')}
+          </div>
+
+          <p className="muted small center">{t.lastUpdated} {updated?.toLocaleTimeString()}. {t.recordsUploaded}</p>
+        </>
+      )}
+
+      {tab === 'tiers' && tiersCard()}
+
+      {tab === 'help' && <Support lang={lang} />}
+
+      {tab === 'profile' && (
+        <section className="card profile-card">
+          <Avatar name={name} size="xl" />
+          <h2>{name}</h2>
+          {profile.sap_profile_id && <span className="muted">ID {profile.sap_profile_id}</span>}
+          <button type="button" className="ghost" onClick={() => supabase.auth.signOut()}>
+            <Icon name="logout" size={16} /> {c.signOut}
+          </button>
         </section>
-      </div>
+      )}
 
-      <Support lang={lang} />
-
-      <p className="muted small center">{t.lastUpdated} {updated?.toLocaleTimeString()}. {t.recordsUploaded}</p>
     </>
   )
 }
 
 /* ---------- admin ---------- */
-function Admin() {
+function Admin({ lang }) {
   const [tab, setTab] = useState('drivers')
   const [synced, setSynced] = useState(0)
   return (
     <>
+      <BottomNav
+        active={tab}
+        onSelect={setTab}
+        items={[
+          { id: 'drivers', icon: 'users', label: 'Drivers' },
+          { id: 'upload', icon: 'upload', label: 'Upload' },
+        ]}
+        fab={
+          <button type="button" className={'fab' + (tab === 'create' ? ' on' : '')} aria-label="New driver" title="New driver" onClick={() => setTab('create')}>
+            <Icon name="plus" size={26} />
+          </button>
+        }
+      />
+      <Greeting lang={lang} name="Admin" sub="Upload data and manage your drivers." />
       <UploadStatus refreshKey={synced} />
-      <nav className="tabs">
-        <button className={tab === 'drivers' ? 'primary' : 'ghost'} onClick={() => setTab('drivers')}>All drivers</button>
-        <button className={tab === 'upload' ? 'primary' : 'ghost'} onClick={() => setTab('upload')}>Upload CSV</button>
-        <button className={tab === 'create' ? 'primary' : 'ghost'} onClick={() => setTab('create')}>New driver</button>
-      </nav>
       {tab === 'drivers' && <Drivers />}
       {tab === 'upload' && <Upload onUploaded={() => setSynced((n) => n + 1)} />}
-      {tab === 'create' && <CreateDriver />}
+      {tab === 'create' && (
+        <section className="card">
+          <h2>New driver</h2>
+          <CreateDriver />
+        </section>
+      )}
     </>
   )
 }
@@ -455,35 +623,19 @@ function Drivers() {
 
   return (
     <>
+      <section className="stats four">
+        <Stat icon="wallet" tone="violet" label="Total earnings" value={peso(total)} />
+        <Stat icon="pin" tone="blue" label="Total distance" value={`${km.toFixed(1)} km`} />
+        <Stat icon="car" tone="green" label="Drivers with trips" value={all.filter((d) => d.trips).length} />
+        <Stat icon="star" tone="orange" label="Reached ₱1,700" value={qualified} />
+      </section>
+
       <div className="row">
         <label className="date">Date<input type="date" value={date} max={todayPH()} onChange={(e) => setDate(e.target.value)} /></label>
         <label className="date grow">Search<input placeholder="Name or ID" value={q} onChange={(e) => setQ(e.target.value)} /></label>
         <button className="ghost" onClick={load}>Refresh</button>
         <button className="ghost" onClick={exportCsv}>Export CSV</button>
       </div>
-
-      {/* Clean up data section */}
-      <section className="card danger" style={{ marginBottom: '20px' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
-          <div>
-            <h2 style={{ fontSize: '18px', margin: 0 }}>Clean up data</h2>
-            <p className="muted small" style={{ margin: '4px 0 0 0' }}>Delete old orders manually. Note: 60-day auto-cleanup is already active.</p>
-          </div>
-          <div className="row end" style={{ margin: 0 }}>
-            <button className="del" disabled={!orders.length} onClick={() => setConfirm('day')}>
-              Delete {date} ({orders.length.toLocaleString()} orders)
-            </button>
-            <button className="del ghost-del" onClick={askBefore}>Delete before {date}</button>
-          </div>
-        </div>
-      </section>
-
-      <section className="stats four">
-        <Stat icon="💰" label="Total earnings" value={peso(total)} />
-        <Stat icon="📍" label="Total distance" value={`${km.toFixed(1)} km`} />
-        <Stat icon="🛵" label="Drivers with trips" value={all.filter((d) => d.trips).length} />
-        <Stat icon="⭐" label="Reached ₱1,700" value={qualified} />
-      </section>
 
       {notice && <p className="card notice">{notice}</p>}
 
@@ -513,6 +665,22 @@ function Drivers() {
             </tbody>
           </table>
         )}
+      </section>
+
+      {/* Clean up data section */}
+      <section className="card danger">
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+          <div>
+            <h2 style={{ fontSize: '18px', margin: 0 }}>Clean up data</h2>
+            <p className="muted small" style={{ margin: '4px 0 0 0' }}>Delete old orders manually. Note: 60-day auto-cleanup is already active.</p>
+          </div>
+          <div className="row end" style={{ margin: 0 }}>
+            <button className="del" disabled={!orders.length} onClick={() => setConfirm('day')}>
+              Delete {date} ({orders.length.toLocaleString()} orders)
+            </button>
+            <button className="del ghost-del" onClick={askBefore}>Delete before {date}</button>
+          </div>
+        </div>
       </section>
 
       {confirm && (
@@ -665,5 +833,14 @@ function CreateDriver({ initialSap = '', onDone }) {
         </div>
       </form>
     </div>
+  )
+}
+
+export default function App() {
+  return (
+    <>
+      <style>{THEME_CSS}</style>
+      <AppInner />
+    </>
   )
 }
