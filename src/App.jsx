@@ -5,6 +5,7 @@ import { supabase } from './supabase'
 import { TRANSLATIONS } from './i18n'
 import { THEME_CSS } from './theme'
 import Support from './Support' // must match the file name Support.jsx exactly (capital S): Vercel is case-sensitive
+import { useMyTeam, TeamCardHome, TeamTab, CaptainBadge, AdminTeams, TEAM_CSS } from './Teams' // Teams.jsx (capital T)
 
 const TIERS = [[1700, 0], [1800, 100], [1900, 200], [2000, 300], [2100, 400], [2200, 500]]
 const peso = (n) => '₱' + Number(n || 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -82,6 +83,7 @@ const PATHS = {
   chevron: <path d="M9 6l6 6-6 6" />,
   logout: <><path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4" /><path d="M16 17l5-5-5-5M21 12H9" /></>,
   target: <><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="5" /><circle cx="12" cy="12" r="1" /></>,
+  trophy: <><path d="M8 21h8M12 17v4" /><path d="M7 4h10v5a5 5 0 01-10 0V4z" /><path d="M17 5h3v2a3 3 0 01-3 3M7 5H4v2a3 3 0 003 3" /></>,
 }
 function Icon({ name, size = 22 }) {
   return (
@@ -208,13 +210,14 @@ function Avatar({ name, size = 'lg' }) {
   return <span className={`avatar ${size}`} aria-hidden="true">{initial}</span>
 }
 
-function Greeting({ lang, name, sub }) {
+function Greeting({ lang, name, sub, badge }) {
   const c = COPY[lang] || COPY.en
   return (
     <section className="greet">
       <div className="greet-copy">
         <span className="greet-kicker">{c.greet[greetIdx()]}</span>
         <h1>{c.hello}, {name} <span aria-hidden="true">👋</span></h1>
+        {badge}
         <p>{sub}</p>
       </div>
       <Avatar name={name} size="lg" />
@@ -354,6 +357,11 @@ function Driver({ profile, lang }) {
   const left = useCountdown()
   const isToday = date === todayPH()
 
+  // team incentive
+  const team = useMyTeam()
+  const me = team?.members.find((m) => m.sap === profile.sap_profile_id)
+  const isCaptain = !!me?.isCaptain
+
   const load = useCallback(async () => {
     const { data: todayData } = await supabase.from('orders').select('pay,distance')
       .eq('work_date', date).eq('sap_profile_id', profile.sap_profile_id)
@@ -432,12 +440,13 @@ function Driver({ profile, lang }) {
         items={[
           { id: 'home', icon: 'home', label: c.nav.home },
           { id: 'tiers', icon: 'list', label: c.nav.tiers },
+          ...(team ? [{ id: 'team', icon: 'trophy', label: 'Team' }] : []),
           { id: 'help', icon: 'help', label: c.nav.help },
           { id: 'profile', icon: 'user', label: c.nav.profile },
         ]}
         fab={<a className="fab" href={`tel:${CALL_TEL}`} aria-label={c.call} title={c.call}><Icon name="phone" size={26} /></a>}
       />
-      <Greeting lang={lang} name={name} sub={c.sub} />
+      <Greeting lang={lang} name={name} sub={c.sub} badge={isCaptain && <CaptainBadge lang={lang} />} />
 
       {tab === 'home' && (
         <>
@@ -482,11 +491,17 @@ function Driver({ profile, lang }) {
             {tiersCard('desktop-only')}
           </div>
 
+          {team && (
+            <TeamCardHome team={team} mySap={profile.sap_profile_id} lang={lang} onOpen={() => setTab('team')} />
+          )}
+
           <p className="muted small center">{t.lastUpdated} {updated?.toLocaleTimeString()}. {t.recordsUploaded}</p>
         </>
       )}
 
       {tab === 'tiers' && tiersCard()}
+
+      {tab === 'team' && team && <TeamTab team={team} mySap={profile.sap_profile_id} lang={lang} />}
 
       {tab === 'help' && <Support lang={lang} />}
 
@@ -494,6 +509,8 @@ function Driver({ profile, lang }) {
         <section className="card profile-card">
           <Avatar name={name} size="xl" />
           <h2>{name}</h2>
+          {isCaptain && <CaptainBadge lang={lang} />}
+          {team && <span className="muted">{team.name}</span>}
           {profile.sap_profile_id && <span className="muted">ID {profile.sap_profile_id}</span>}
           <button type="button" className="ghost" onClick={() => supabase.auth.signOut()}>
             <Icon name="logout" size={16} /> {c.signOut}
@@ -517,6 +534,7 @@ function Admin({ lang }) {
         items={[
           { id: 'drivers', icon: 'users', label: 'Drivers' },
           { id: 'upload', icon: 'upload', label: 'Upload' },
+          { id: 'teams', icon: 'trophy', label: 'Teams' },
         ]}
         fab={
           <button type="button" className={'fab' + (tab === 'create' ? ' on' : '')} aria-label="New driver" title="New driver" onClick={() => setTab('create')}>
@@ -528,6 +546,7 @@ function Admin({ lang }) {
       <UploadStatus refreshKey={synced} />
       {tab === 'drivers' && <Drivers />}
       {tab === 'upload' && <Upload onUploaded={() => setSynced((n) => n + 1)} />}
+      {tab === 'teams' && <AdminTeams />}
       {tab === 'create' && (
         <section className="card">
           <h2>New driver</h2>
@@ -840,6 +859,7 @@ export default function App() {
   return (
     <>
       <style>{THEME_CSS}</style>
+      <style>{TEAM_CSS}</style>
       <AppInner />
     </>
   )

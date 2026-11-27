@@ -1,0 +1,554 @@
+// src/Teams.jsx  (file name must match exactly: Vercel is case-sensitive)
+// Team rice incentive: the team unlocks rice when combined earnings reach the target in the round.
+// Everyone's earnings count, so strong members can cover for others.
+import { useCallback, useEffect, useId, useState } from 'react'
+import { supabase } from './supabase'
+
+/* ---------- rules (from the incentive poster) ---------- */
+const QUOTA = 2500                         // guide: per driver, per day
+const DAYS = 6                             // round length
+const MEMBERS_MAX = 10                     // members per team, NOT counting the captain
+const CAPTAIN_COUNTS = true                // true: the captain's earnings also count toward the team target
+const SHARE = QUOTA * DAYS                 // ₱15,000: one driver's fair share of the round
+const TEAM_TARGET = QUOTA * MEMBERS_MAX * DAYS // ₱150,000: team total that unlocks the rice
+const KG_CAPTAIN = 10
+const KG_MEMBER = 5
+
+const peso = (n) => '₱' + Number(n || 0).toLocaleString('en-PH', { maximumFractionDigits: 0 })
+const todayPH = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' })
+const shortDate = (s) => new Date(s + 'T00:00:00').toLocaleDateString('en-PH', { month: 'short', day: 'numeric' })
+
+/* ---------- copy ---------- */
+const T = {
+  en: {
+    captain: 'Team Captain',
+    you: 'You',
+    round: 'Round',
+    yourShare: 'Your share',
+    teamSack: 'Team sack',
+    dayOf: (d) => `Day ${d} of ${DAYS}`,
+    teamDone: (kg) => `Target reached! ${kg} kg of rice unlocked for you.`,
+    needMore: (left, per, d) => `${left} to go. About ${per} a day for the last ${d} day${d > 1 ? 's' : ''}.`,
+    ended: (e) => `Round ended at ${e}. The ${peso(TEAM_TARGET)} target was not reached.`,
+    notStarted: 'Round starts soon.',
+    of: 'earned',
+    open: 'See team',
+    roster: 'Team members',
+    rule: `The team earns ${peso(TEAM_TARGET)} together in ${DAYS} days. Every member's earnings count, so teammates can cover for each other. Aim for ${peso(QUOTA)} a day each.`,
+  },
+  tl: {
+    captain: 'Team Captain',
+    you: 'Ikaw',
+    round: 'Round',
+    yourShare: 'Bahagi mo',
+    teamSack: 'Sako ng team',
+    dayOf: (d) => `Araw ${d} ng ${DAYS}`,
+    teamDone: (kg) => `Naabot ang target! Bukas na ang ${kg} kg na bigas para sa iyo.`,
+    needMore: (left, per, d) => `${left} na lang. Mga ${per} kada araw sa natitirang ${d} araw.`,
+    ended: (e) => `Tapos na ang round sa ${e}. Hindi naabot ang ${peso(TEAM_TARGET)} na target.`,
+    notStarted: 'Malapit nang magsimula ang round.',
+    of: 'kita',
+    open: 'Tingnan ang team',
+    roster: 'Mga miyembro',
+    rule: `Kikita ang team ng ${peso(TEAM_TARGET)} nang magkakasama sa loob ng ${DAYS} araw. Bilang ang kita ng bawat miyembro, kaya puwedeng magtulungan. Layunin ang ${peso(QUOTA)} kada araw bawat isa.`,
+  },
+  ceb: {
+    captain: 'Team Captain',
+    you: 'Ikaw',
+    round: 'Round',
+    yourShare: 'Imong bahin',
+    teamSack: 'Sako sa team',
+    dayOf: (d) => `Adlaw ${d} sa ${DAYS}`,
+    teamDone: (kg) => `Naabot ang target! Abli na ang ${kg} kg nga bugas para nimo.`,
+    needMore: (left, per, d) => `${left} na lang. Mga ${per} kada adlaw sa nahabilin nga ${d} ka adlaw.`,
+    ended: (e) => `Human na ang round sa ${e}. Wala maabot ang ${peso(TEAM_TARGET)} nga target.`,
+    notStarted: 'Magsugod dayon ang round.',
+    of: 'kita',
+    open: 'Tan-awa ang team',
+    roster: 'Mga miyembro',
+    rule: `Ang team mangita og ${peso(TEAM_TARGET)} tingob sulod sa ${DAYS} ka adlaw. Ihap ang kita sa matag miyembro, mao nga puwede magtinabangay. Tumong ang ${peso(QUOTA)} kada adlaw matag usa.`,
+  },
+}
+
+/* ---------- data ---------- */
+function buildTeam(rows) {
+  if (!rows || !rows.length) return null
+  const today = todayPH()
+  const by = new Map()
+  rows.forEach((r) => {
+    if (!by.has(r.sap_profile_id)) {
+      by.set(r.sap_profile_id, { sap: r.sap_profile_id, name: r.full_name || r.sap_profile_id, isCaptain: r.is_captain, days: [] })
+    }
+    const earn = Number(r.earn)
+    const hit = earn >= QUOTA
+    const date = r.work_date
+    const state = hit ? 'hit' : date < today ? 'miss' : date === today ? 'today' : 'future'
+    by.get(r.sap_profile_id).days.push({ date, earn, hit, state })
+  })
+  const members = [...by.values()].map((m) => {
+    const earn = m.days.reduce((s, d) => s + d.earn, 0)
+    return { ...m, earn, share: Math.min(1, earn / SHARE), hits: m.days.filter((d) => d.hit).length }
+  })
+  const totalEarn = members.filter((m) => CAPTAIN_COUNTS || !m.isCaptain).reduce((s, m) => s + m.earn, 0)
+  const first = members[0].days
+  const start = rows[0].start_date
+  const end = first[first.length - 1].date
+  const daysLeft = first.filter((d) => d.date >= today).length
+  const left = Math.max(0, TEAM_TARGET - totalEarn)
+  return {
+    name: rows[0].team_name,
+    start, end, members, totalEarn, left,
+    pct: Math.min(1, totalEarn / TEAM_TARGET),
+    reached: totalEarn >= TEAM_TARGET,
+    ended: today > end,
+    daysLeft,
+    perDay: daysLeft ? Math.ceil(left / daysLeft) : 0,
+    dayNo: first.filter((d) => d.date <= today).length,
+  }
+}
+
+function useTeamRows(teamId, tick = 0) {
+  const [team, setTeam] = useState(null)
+  const load = useCallback(async () => {
+    if (!teamId) return setTeam(null)
+    const { data } = await supabase.rpc('team_daily', { p_team_id: teamId })
+    setTeam(buildTeam(data))
+  }, [teamId])
+  useEffect(() => {
+    load()
+    const t = setInterval(load, 60000)
+    return () => clearInterval(t)
+  }, [load, tick])
+  return team
+}
+
+/** For drivers: finds their team (if any) and its progress. */
+export function useMyTeam() {
+  const [teamId, setTeamId] = useState(undefined)
+  useEffect(() => {
+    supabase.rpc('my_team_id').then(({ data }) => setTeamId(data || null))
+  }, [])
+  return useTeamRows(teamId)
+}
+
+/* ---------- illustration: rice sack that fills up ---------- */
+const SACK = 'M40 14 L60 14 L62 26 C80 36 92 62 88 88 C86 106 74 112 50 112 C26 112 14 106 12 88 C8 62 20 36 38 26 Z'
+
+export function RiceSack({ pct = 0, label = '', size = 96 }) {
+  const id = useId().replace(/:/g, '')
+  const p = Math.max(0, Math.min(1, pct))
+  return (
+    <svg className={'sack' + (p >= 1 ? ' full' : '')} width={size} height={size * 1.15} viewBox="0 0 100 120"
+      role="img" aria-label={`${Math.round(p * 100)}%`}>
+      <defs><clipPath id={id}><path d={SACK} /></clipPath></defs>
+      <path d={SACK} fill="var(--sack-empty)" />
+      <g clipPath={`url(#${id})`}>
+        <g style={{ transform: `translateY(${(1 - p) * 98}px)`, transition: 'transform .9s cubic-bezier(.3,1.25,.5,1)' }}>
+          <rect x="0" y="14" width="100" height="112" fill="var(--sack-rice)" />
+          <ellipse cx="50" cy="15" rx="46" ry="4" fill="var(--sack-rice-top)" />
+          <circle cx="30" cy="60" r="2" fill="var(--sack-grain)" /><circle cx="64" cy="48" r="2" fill="var(--sack-grain)" />
+          <circle cx="44" cy="92" r="2" fill="var(--sack-grain)" /><circle cx="72" cy="86" r="2" fill="var(--sack-grain)" />
+          <circle cx="24" cy="86" r="2" fill="var(--sack-grain)" />
+        </g>
+      </g>
+      <path d={SACK} fill="none" stroke="var(--sack-line)" strokeWidth="3" strokeLinejoin="round" />
+      <path d="M36.5 27 Q50 34 63.5 27" fill="none" stroke="var(--sack-rope)" strokeWidth="4" strokeLinecap="round" />
+      <path d="M40 14 Q36 6 33 9 M60 14 Q64 6 67 9" fill="none" stroke="var(--sack-line)" strokeWidth="3" strokeLinecap="round" />
+      {label && (
+        <>
+          <rect x="27" y="56" width="46" height="24" rx="8" fill="rgba(255,255,255,.92)" />
+          <text x="50" y="73" textAnchor="middle" fontSize="14" fontWeight="800" fill="#6B4A1B">{label}</text>
+        </>
+      )}
+      <circle cx="40" cy="95" r="2.4" fill="#6B4A1B" /><circle cx="60" cy="95" r="2.4" fill="#6B4A1B" />
+      <path d="M45 99 Q50 104 55 99" fill="none" stroke="#6B4A1B" strokeWidth="2" strokeLinecap="round" />
+      {p >= 1 && <text x="82" y="28" fontSize="16" className="spark">✨</text>}
+    </svg>
+  )
+}
+
+function DayDots({ days }) {
+  return (
+    <span className="dots" role="list">
+      {days.map((d, i) => (
+        <i key={d.date} role="listitem" className={'dot-' + d.state}
+          title={`${shortDate(d.date)} · ${peso(d.earn)}`}>
+          {d.state === 'hit' ? '✓' : i + 1}
+        </i>
+      ))}
+    </span>
+  )
+}
+
+export function CaptainBadge({ lang = 'en' }) {
+  const t = T[lang] || T.en
+  return <span className="cap-badge"><span aria-hidden="true">👑</span> {t.captain}</span>
+}
+
+/* ---------- roster (shared by driver + admin) ---------- */
+function Roster({ team, mySap, lang, actions }) {
+  const t = T[lang] || T.en
+  return (
+    <ul className="roster">
+      {team.members.map((m) => (
+        <li key={m.sap} className={'mrow' + (m.sap === mySap ? ' me' : '')}>
+          <RiceSack pct={m.share} size={40} />
+          <div className="minfo">
+            <b>
+              {m.name}
+              {m.isCaptain && <span className="cap-badge sm"><span aria-hidden="true">👑</span> {t.captain}</span>}
+              {m.sap === mySap && <span className="you-tag">{t.you}</span>}
+            </b>
+            <DayDots days={m.days} />
+          </div>
+          <span className="mcount">{peso(m.earn)}</span>
+          {actions && <div className="mact">{actions(m)}</div>}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+function TeamProgress({ team, lang }) {
+  const t = T[lang] || T.en
+  return (
+    <div className="tgoal-wrap">
+      <span className="tgoal">{peso(team.totalEarn)} <span className="muted small">/ {peso(TEAM_TARGET)} {t.of}</span></span>
+    </div>
+  )
+}
+
+function TeamSacks({ team, me, lang }) {
+  const t = T[lang] || T.en
+  const kg = me?.isCaptain ? KG_CAPTAIN : KG_MEMBER
+  return (
+    <div className="sacks">
+      <figure>
+        <RiceSack pct={team.pct} label={me ? `${kg}kg` : 'TEAM'} size={124} />
+        <figcaption><b>{t.teamSack}</b><span className="muted small">{Math.round(team.pct * 100)}%</span></figcaption>
+      </figure>
+      {me && (
+        <figure>
+          <RiceSack pct={me.share} size={84} />
+          <figcaption><b>{t.yourShare}</b><span className="muted small">{peso(me.earn)} / {peso(SHARE)}</span></figcaption>
+        </figure>
+      )}
+    </div>
+  )
+}
+
+function statusLine(team, me, lang) {
+  const t = T[lang] || T.en
+  const kg = me?.isCaptain ? KG_CAPTAIN : KG_MEMBER
+  if (team.reached) return { tone: 'good', text: t.teamDone(kg) }
+  if (!team.dayNo) return { tone: '', text: t.notStarted }
+  if (team.ended) return { tone: 'bad', text: t.ended(peso(team.totalEarn)) }
+  return { tone: '', text: t.needMore(peso(team.left), peso(team.perDay), team.daysLeft) }
+}
+
+/* ---------- driver: compact card on the Home tab ---------- */
+export function TeamCardHome({ team, mySap, lang, onOpen }) {
+  const t = T[lang] || T.en
+  const me = team.members.find((m) => m.sap === mySap)
+  const st = statusLine(team, me, lang)
+  return (
+    <section className="card team home-team">
+      <div className="ht-row">
+        <RiceSack pct={team.pct} label={me ? `${me.isCaptain ? KG_CAPTAIN : KG_MEMBER}kg` : ''} size={84} />
+        <div className="ht-copy">
+          <h2>{team.name}</h2>
+          <div className="ht-meta">
+            {me?.isCaptain && <CaptainBadge lang={lang} />}
+            <span className="muted small">{team.dayNo ? t.dayOf(Math.min(DAYS, team.dayNo)) : t.notStarted} · {shortDate(team.start)}–{shortDate(team.end)}</span>
+          </div>
+          <TeamProgress team={team} lang={lang} />
+        </div>
+      </div>
+      <p className={'status ' + st.tone}>{st.text}</p>
+      <button type="button" className="ghost mini" onClick={onOpen}>{t.open}</button>
+    </section>
+  )
+}
+
+/* ---------- driver: full Team tab ---------- */
+export function TeamTab({ team, mySap, lang }) {
+  const t = T[lang] || T.en
+  const me = team.members.find((m) => m.sap === mySap)
+  const st = statusLine(team, me, lang)
+  return (
+    <section className="card team">
+      <div className="team-head">
+        <div>
+          <h2>{team.name}</h2>
+          <span className="muted small">{t.round}: {shortDate(team.start)} – {shortDate(team.end)}</span>
+        </div>
+        {me?.isCaptain && <CaptainBadge lang={lang} />}
+      </div>
+      <TeamSacks team={team} me={me} lang={lang} />
+      <TeamProgress team={team} lang={lang} />
+      <p className={'status ' + st.tone}>{st.text}</p>
+      <p className="muted small">{t.rule}</p>
+      <h3 className="roster-title">{t.roster}</h3>
+      <Roster team={team} mySap={mySap} lang={lang} />
+    </section>
+  )
+}
+
+/* ================= ADMIN ================= */
+function TeamAdminCard({ t: tm, mems, free, drivers, reload, tick, setNotice }) {
+  const team = useTeamRows(tm.id, tick)
+  const [add, setAdd] = useState('')
+  const [start, setStart] = useState(tm.start_date)
+  const nameOf = (sap) => drivers.find((d) => d.sap_profile_id === sap)?.full_name || sap
+  const memberCount = mems.filter((m) => !m.is_captain).length
+  const full = memberCount >= MEMBERS_MAX
+
+  const run = async (p, ok) => {
+    const { error } = await p
+    if (error) return setNotice('Failed: ' + error.message)
+    if (ok) setNotice(ok)
+    reload()
+  }
+  const addMember = () => add && run(supabase.from('team_members').insert({ team_id: tm.id, sap_profile_id: add }), 'Member added.').then(() => setAdd(''))
+  const remove = (sap) => window.confirm(`Remove ${nameOf(sap)} from ${tm.name}?`) &&
+    run(supabase.from('team_members').delete().eq('sap_profile_id', sap), 'Member removed.')
+  const makeCaptain = async (sap) => {
+    const a = await supabase.from('team_members').update({ is_captain: false }).eq('team_id', tm.id)
+    if (a.error) return setNotice('Failed: ' + a.error.message)
+    run(supabase.from('team_members').update({ is_captain: true }).eq('sap_profile_id', sap), `${nameOf(sap)} is now the captain.`)
+  }
+  const saveStart = () => run(supabase.from('teams').update({ start_date: start }).eq('id', tm.id), 'Round start updated.')
+  const delTeam = () => window.confirm(`Delete team "${tm.name}"? Members are released, no earnings are touched.`) &&
+    run(supabase.from('teams').delete().eq('id', tm.id), 'Team deleted.')
+
+  return (
+    <section className="card team">
+      <div className="team-head">
+        <div>
+          <h2>{tm.name}</h2>
+          <span className="muted small">{memberCount}/{MEMBERS_MAX} members + captain{team ? ` · ${shortDate(team.start)} – ${shortDate(team.end)}` : ''}</span>
+          {team && (
+            <div className="tgoal">
+              {peso(team.totalEarn)} <span className="muted small">/ {peso(TEAM_TARGET)} · {team.reached ? 'target reached 🎉' : `${peso(team.left)} to go`}</span>
+            </div>
+          )}
+        </div>
+        {team && <RiceSack pct={team.pct} label="TEAM" size={64} />}
+      </div>
+
+      {team && (
+        <Roster team={team} lang="en" actions={(m) => (
+          <>
+            {!m.isCaptain && <button type="button" className="mini ghost" onClick={() => makeCaptain(m.sap)}>👑 Captain</button>}
+            <button type="button" className="mini ghost-del" onClick={() => remove(m.sap)}>Remove</button>
+          </>
+        )} />
+      )}
+
+      <div className="row">
+        <label className="date grow">Add member
+          <select value={add} onChange={(e) => setAdd(e.target.value)} disabled={full}>
+            <option value="">{full ? 'Team is full' : 'Choose a driver…'}</option>
+            {free.map((d) => <option key={d.sap_profile_id} value={d.sap_profile_id}>{d.full_name || d.sap_profile_id}</option>)}
+          </select>
+        </label>
+        <button type="button" className="primary" disabled={!add || full} onClick={addMember}>Add</button>
+      </div>
+      <div className="row">
+        <label className="date">Round starts<input type="date" value={start} onChange={(e) => setStart(e.target.value)} /></label>
+        <button type="button" className="ghost" disabled={start === tm.start_date} onClick={saveStart}>Save date</button>
+        <button type="button" className="ghost" onClick={() => setStart(todayPH())}>Today</button>
+        <button type="button" className="del ghost-del" onClick={delTeam}>Delete team</button>
+      </div>
+    </section>
+  )
+}
+
+export function AdminTeams() {
+  const [teams, setTeams] = useState([])
+  const [members, setMembers] = useState([])
+  const [drivers, setDrivers] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [tick, setTick] = useState(0)
+  const [notice, setNotice] = useState('')
+  const [open, setOpen] = useState(false)
+  const [form, setForm] = useState({ name: '', start: todayPH(), captain: '', picks: [] })
+  const [q, setQ] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  const reload = useCallback(async () => {
+    const [a, b, c] = await Promise.all([
+      supabase.from('teams').select('*').order('created_at'),
+      supabase.from('team_members').select('*'),
+      supabase.from('profiles').select('full_name,sap_profile_id').eq('role', 'driver').order('full_name'),
+    ])
+    setTeams(a.data || []); setMembers(b.data || []); setDrivers(c.data || [])
+    setLoading(false); setTick((n) => n + 1)
+  }, [])
+  useEffect(() => { reload() }, [reload])
+
+  const taken = new Set(members.map((m) => m.sap_profile_id))
+  const free = drivers.filter((d) => d.sap_profile_id && !taken.has(d.sap_profile_id))
+  const pickable = free.filter((d) => d.sap_profile_id !== form.captain &&
+    ((d.full_name || '') + d.sap_profile_id).toLowerCase().includes(q.toLowerCase()))
+  const count = form.picks.length
+
+  const toggle = (sap) => setForm((f) => {
+    if (f.picks.includes(sap)) return { ...f, picks: f.picks.filter((x) => x !== sap) }
+    if (f.picks.length >= MEMBERS_MAX) return f
+    return { ...f, picks: [...f.picks, sap] }
+  })
+  const setCaptain = (sap) => setForm((f) => ({ ...f, captain: sap, picks: f.picks.filter((x) => x !== sap) }))
+
+  const create = async (e) => {
+    e.preventDefault()
+    if (!form.captain) return setNotice('Choose a team captain first.')
+    setBusy(true); setNotice('')
+    const { data: t, error } = await supabase.from('teams').insert({ name: form.name.trim(), start_date: form.start }).select().single()
+    if (error) { setBusy(false); return setNotice('Could not create team: ' + error.message) }
+    const rows = [{ team_id: t.id, sap_profile_id: form.captain, is_captain: true },
+      ...form.picks.map((sap) => ({ team_id: t.id, sap_profile_id: sap, is_captain: false }))]
+    const { error: e2 } = await supabase.from('team_members').insert(rows)
+    if (e2) {
+      await supabase.from('teams').delete().eq('id', t.id)
+      setBusy(false); return setNotice('Could not add members: ' + e2.message)
+    }
+    setBusy(false); setOpen(false)
+    setForm({ name: '', start: todayPH(), captain: '', picks: [] }); setQ('')
+    setNotice(`Team "${t.name}" created with ${rows.length} drivers.`)
+    reload()
+  }
+
+  return (
+    <>
+      <section className="rules">
+        <div><b>{MEMBERS_MAX}</b><span>members per team, plus the captain</span></div>
+        <div><b>{peso(QUOTA)}</b><span>per driver, per day, as the guide for {DAYS} days</span></div>
+        <div><b>{peso(TEAM_TARGET)}</b><span>team total over {DAYS} days unlocks the rice. Any member can cover for others.</span></div>
+        <div><b>{KG_CAPTAIN} / {KG_MEMBER} kg</b><span>rice for the captain / each member</span></div>
+      </section>
+
+      <div className="row">
+        <button type="button" className="primary" onClick={() => setOpen((o) => !o)}>{open ? 'Close' : '+ New team'}</button>
+        <button type="button" className="ghost" onClick={reload}>Refresh</button>
+      </div>
+
+      {notice && <p className="card notice">{notice}</p>}
+
+      {open && (
+        <form className="card team" onSubmit={create}>
+          <h2>New team</h2>
+          <div className="row">
+            <label className="grow">Team name<input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required /></label>
+            <label className="date">Round starts<input type="date" value={form.start} onChange={(e) => setForm({ ...form, start: e.target.value })} required /></label>
+          </div>
+          <label>Team captain 👑
+            <select value={form.captain} onChange={(e) => setCaptain(e.target.value)} required>
+              <option value="">Choose a driver…</option>
+              {free.map((d) => <option key={d.sap_profile_id} value={d.sap_profile_id}>{d.full_name || d.sap_profile_id}</option>)}
+            </select>
+          </label>
+          <label>Members ({count}/{MEMBERS_MAX}, not counting the captain)
+            <input placeholder="Search name or ID" value={q} onChange={(e) => setQ(e.target.value)} />
+          </label>
+          <ul className="pick-list">
+            {pickable.map((d) => {
+              const on = form.picks.includes(d.sap_profile_id)
+              return (
+                <li key={d.sap_profile_id}>
+                  <label className="pick">
+                    <input type="checkbox" checked={on} disabled={!on && count >= MEMBERS_MAX} onChange={() => toggle(d.sap_profile_id)} />
+                    <span>{d.full_name || '—'}</span><small className="muted">{d.sap_profile_id}</small>
+                  </label>
+                </li>
+              )
+            })}
+            {!pickable.length && <li className="muted small">No free drivers match. Drivers already in a team are hidden.</li>}
+          </ul>
+          <div className="row end">
+            <button type="button" className="ghost" onClick={() => setOpen(false)}>Cancel</button>
+            <button className="primary" disabled={busy}>{busy ? 'Creating…' : 'Create team'}</button>
+          </div>
+        </form>
+      )}
+
+      {loading ? <p className="muted">Loading…</p> : !teams.length && !open ? (
+        <p className="card muted">No teams yet. Tap “+ New team” to pick a captain and their members.</p>
+      ) : teams.map((tm) => (
+        <TeamAdminCard key={tm.id} t={tm} tick={tick} reload={reload} setNotice={setNotice}
+          mems={members.filter((m) => m.team_id === tm.id)} free={free} drivers={drivers} />
+      ))}
+    </>
+  )
+}
+
+/* ---------- styles: render once in App: <style>{TEAM_CSS}</style> ---------- */
+export const TEAM_CSS = `
+.team{
+  --sack-empty:#EFE7D6;--sack-rice:#FFD978;--sack-rice-top:#FFE9A8;--sack-grain:#E9B84A;
+  --sack-line:#B98A4A;--sack-rope:#8A5A24;
+}
+:root[data-theme='dark'] .team{--sack-empty:rgba(255,255,255,.08);--sack-line:#D9A862;--sack-rope:#C98A3E}
+.sack{display:block;flex:none;overflow:visible}
+.sack.full{animation:sackpop .7s ease-out 1}
+.spark{animation:twinkle 1.6s ease-in-out infinite}
+@keyframes sackpop{0%{transform:scale(1)}40%{transform:scale(1.1) rotate(-3deg)}70%{transform:scale(.97) rotate(2deg)}100%{transform:scale(1)}}
+@keyframes twinkle{50%{opacity:.25}}
+
+.cap-badge{
+  display:inline-flex;align-items:center;gap:6px;align-self:flex-start;
+  background:linear-gradient(135deg,#FFD66B,#F5A524);color:#4A3200;border-radius:999px;
+  padding:5px 12px;font-size:12px;font-weight:800;box-shadow:0 4px 10px rgba(245,165,36,.35);
+}
+.cap-badge.sm{padding:2px 8px;font-size:11px;margin-left:8px;vertical-align:middle;box-shadow:none}
+.you-tag{margin-left:8px;font-size:11px;font-weight:700;color:var(--pri);background:var(--pri-l);padding:2px 8px;border-radius:999px}
+.greet .cap-badge{margin:0 0 8px}
+
+.team-head{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.team-head h2{margin:0}
+.sacks{display:flex;justify-content:center;align-items:flex-end;gap:28px;padding:10px 0 4px;flex-wrap:wrap}
+.sacks figure{margin:0;display:flex;flex-direction:column;align-items:center;gap:6px;text-align:center}
+.sacks figcaption{display:flex;flex-direction:column;line-height:1.3}
+.tgoal-wrap{text-align:center}
+.tgoal{font-weight:800;font-size:20px;font-variant-numeric:tabular-nums}
+.tgoal .muted{font-weight:500}
+.home-team .tgoal-wrap{text-align:left}
+.home-team .tgoal{font-size:17px}
+.status{margin:4px 0;padding:10px 14px;border-radius:16px;background:var(--soft);font-weight:600;font-size:14px}
+.status.good{background:rgba(47,178,106,.14);color:var(--green)}
+.status.bad{background:var(--danger-bg);color:var(--red)}
+.roster-title{margin:10px 0 2px;font-size:15px}
+.roster{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+.mrow{display:flex;align-items:center;gap:12px;padding:10px 12px;border-radius:18px;background:var(--soft);flex-wrap:wrap}
+.mrow.me{box-shadow:inset 0 0 0 2px var(--pri)}
+.minfo{flex:1 1 180px;min-width:0;display:flex;flex-direction:column;gap:6px}
+.minfo b{font-size:14px;overflow-wrap:anywhere}
+.mcount{font-weight:800;font-variant-numeric:tabular-nums}
+.mact{display:flex;gap:6px;flex:1 1 100%;justify-content:flex-end}
+.dots{display:inline-flex;gap:5px}
+.dots i{
+  display:grid;place-items:center;width:24px;height:24px;border-radius:50%;
+  font-style:normal;font-size:11px;font-weight:800;border:2px solid var(--line);color:var(--muted);
+}
+.dots .dot-hit{background:var(--green);border-color:var(--green);color:#fff}
+.dots .dot-today{border-color:var(--amber);color:var(--amber)}
+.dots .dot-future{opacity:.5}
+
+.home-team .ht-row{display:flex;gap:14px;align-items:center}
+.home-team h2{margin:0;font-size:18px}
+.ht-copy{min-width:0;display:flex;flex-direction:column;gap:6px}
+.ht-meta{display:flex;flex-direction:column;gap:6px;align-items:flex-start}
+.home-team .status{margin:0}
+.home-team .mini{align-self:flex-start}
+
+.rules{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin-bottom:14px}
+.rules div{display:flex;flex-direction:column;gap:2px;padding:14px;border-radius:20px;background:var(--glass);border:1px solid var(--edge)}
+.rules b{font-size:22px;color:var(--pri)}
+.rules span{font-size:13px;color:var(--muted)}
+
+.pick-list{list-style:none;margin:0;padding:0;max-height:260px;overflow:auto;display:flex;flex-direction:column;gap:4px}
+.pick{flex-direction:row;align-items:center;gap:10px;font-weight:500;padding:8px 10px;border-radius:14px;background:var(--soft)}
+.pick input{width:auto}
+.pick small{margin-left:auto}
+@media (prefers-reduced-motion:reduce){.sack.full,.spark{animation:none}.sack g{transition:none !important}}
+`
