@@ -16,6 +16,7 @@ const KG_MEMBER = 5
 
 const peso = (n) => '₱' + Number(n || 0).toLocaleString('en-PH', { maximumFractionDigits: 0 })
 const todayPH = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' })
+const addDays = (s, n) => { const d = new Date(s + 'T00:00:00'); d.setDate(d.getDate() + n); return d.toLocaleDateString('en-CA') }
 const shortDate = (s) => new Date(s + 'T00:00:00').toLocaleDateString('en-PH', { month: 'short', day: 'numeric' })
 
 /* ---------- copy ---------- */
@@ -298,7 +299,6 @@ export function TeamTab({ team, mySap, lang }) {
 function TeamAdminCard({ t: tm, mems, free, drivers, reload, tick, setNotice }) {
   const team = useTeamRows(tm.id, tick)
   const [add, setAdd] = useState('')
-  const [start, setStart] = useState(tm.start_date)
   const nameOf = (sap) => drivers.find((d) => d.sap_profile_id === sap)?.full_name || sap
   const memberCount = mems.filter((m) => !m.is_captain).length
   const full = memberCount >= MEMBERS_MAX
@@ -317,7 +317,6 @@ function TeamAdminCard({ t: tm, mems, free, drivers, reload, tick, setNotice }) 
     if (a.error) return setNotice('Failed: ' + a.error.message)
     run(supabase.from('team_members').update({ is_captain: true }).eq('sap_profile_id', sap), `${nameOf(sap)} is now the captain.`)
   }
-  const saveStart = () => run(supabase.from('teams').update({ start_date: start }).eq('id', tm.id), 'Round start updated.')
   const delTeam = () => window.confirm(`Delete team "${tm.name}"? Members are released, no earnings are touched.`) &&
     run(supabase.from('teams').delete().eq('id', tm.id), 'Team deleted.')
 
@@ -354,10 +353,7 @@ function TeamAdminCard({ t: tm, mems, free, drivers, reload, tick, setNotice }) 
         </label>
         <button type="button" className="primary" disabled={!add || full} onClick={addMember}>Add</button>
       </div>
-      <div className="row">
-        <label className="date">Round starts<input type="date" value={start} onChange={(e) => setStart(e.target.value)} /></label>
-        <button type="button" className="ghost" disabled={start === tm.start_date} onClick={saveStart}>Save date</button>
-        <button type="button" className="ghost" onClick={() => setStart(todayPH())}>Today</button>
+      <div className="row end">
         <button type="button" className="del ghost-del" onClick={delTeam}>Delete team</button>
       </div>
     </section>
@@ -372,9 +368,12 @@ export function AdminTeams() {
   const [tick, setTick] = useState(0)
   const [notice, setNotice] = useState('')
   const [open, setOpen] = useState(false)
-  const [form, setForm] = useState({ name: '', start: todayPH(), captain: '', picks: [] })
+  const [form, setForm] = useState({ name: '', captain: '', picks: [] })
   const [q, setQ] = useState('')
   const [busy, setBusy] = useState(false)
+  const roundStart = teams[0]?.start_date || null           // one shared round for every team
+  const [startInput, setStartInput] = useState(todayPH())
+  useEffect(() => { if (roundStart) setStartInput(roundStart) }, [roundStart])
 
   const reload = useCallback(async () => {
     const [a, b, c] = await Promise.all([
@@ -386,6 +385,13 @@ export function AdminTeams() {
     setLoading(false); setTick((n) => n + 1)
   }, [])
   useEffect(() => { reload() }, [reload])
+
+  const saveRound = async (date) => {
+    const { error } = await supabase.from('teams').update({ start_date: date }).not('id', 'is', null)
+    if (error) return setNotice('Failed: ' + error.message)
+    setNotice(`All teams now run ${shortDate(date)} – ${shortDate(addDays(date, DAYS - 1))}.`)
+    reload()
+  }
 
   const taken = new Set(members.map((m) => m.sap_profile_id))
   const free = drivers.filter((d) => d.sap_profile_id && !taken.has(d.sap_profile_id))
@@ -404,7 +410,7 @@ export function AdminTeams() {
     e.preventDefault()
     if (!form.captain) return setNotice('Choose a team captain first.')
     setBusy(true); setNotice('')
-    const { data: t, error } = await supabase.from('teams').insert({ name: form.name.trim(), start_date: form.start }).select().single()
+    const { data: t, error } = await supabase.from('teams').insert({ name: form.name.trim(), start_date: teams.length ? roundStart : startInput }).select().single()
     if (error) { setBusy(false); return setNotice('Could not create team: ' + error.message) }
     const rows = [{ team_id: t.id, sap_profile_id: form.captain, is_captain: true },
       ...form.picks.map((sap) => ({ team_id: t.id, sap_profile_id: sap, is_captain: false }))]
@@ -414,7 +420,7 @@ export function AdminTeams() {
       setBusy(false); return setNotice('Could not add members: ' + e2.message)
     }
     setBusy(false); setOpen(false)
-    setForm({ name: '', start: todayPH(), captain: '', picks: [] }); setQ('')
+    setForm({ name: '', captain: '', picks: [] }); setQ('')
     setNotice(`Team "${t.name}" created with ${rows.length} drivers.`)
     reload()
   }
@@ -426,6 +432,25 @@ export function AdminTeams() {
         <div><b>{peso(QUOTA)}</b><span>per driver, per day, as the guide for {DAYS} days</span></div>
         <div><b>{peso(TEAM_TARGET)}</b><span>team total over {DAYS} days unlocks the rice. Any member can cover for others.</span></div>
         <div><b>{KG_CAPTAIN} / {KG_MEMBER} kg</b><span>rice for the captain / each member</span></div>
+      </section>
+
+      <section className="card round-card">
+        <div>
+          <h2>Current round</h2>
+          <span className="muted small">
+            {roundStart
+              ? `${shortDate(roundStart)} – ${shortDate(addDays(roundStart, DAYS - 1))} · applies to every team`
+              : 'No teams yet. New teams will start on the date below.'}
+          </span>
+        </div>
+        <div className="row">
+          <label className="date">Round starts<input type="date" value={startInput} onChange={(e) => setStartInput(e.target.value)} /></label>
+          <button type="button" className="ghost" disabled={!roundStart || startInput === roundStart} onClick={() => saveRound(startInput)}>Save for all teams</button>
+          <button type="button" className="primary" disabled={!roundStart}
+            onClick={() => window.confirm(`Start the next round on ${shortDate(addDays(roundStart, DAYS))} for all teams?`) && saveRound(addDays(roundStart, DAYS))}>
+            Start next round
+          </button>
+        </div>
       </section>
 
       <div className="row">
@@ -440,7 +465,6 @@ export function AdminTeams() {
           <h2>New team</h2>
           <div className="row">
             <label className="grow">Team name<input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required /></label>
-            <label className="date">Round starts<input type="date" value={form.start} onChange={(e) => setForm({ ...form, start: e.target.value })} required /></label>
           </div>
           <label>Team captain 👑
             <select value={form.captain} onChange={(e) => setCaptain(e.target.value)} required>
