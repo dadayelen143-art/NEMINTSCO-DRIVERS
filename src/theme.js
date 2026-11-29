@@ -194,13 +194,14 @@ input[type='file']::file-selector-button{
 .ico.orange{background:linear-gradient(145deg,#FFC2A8,#FF7E6B);color:#fff}
 .ico.green{background:linear-gradient(145deg,#8FE3B8,#2FB26A);color:#fff}
 
-/* ---------- tiers as task rows ---------- */
+/* ---------- tiers as task rows (two-column grid: circle | text, always left-aligned) ---------- */
 .tiers{list-style:none;margin:6px 0 0;padding:0}
 .tiers li{
-  display:flex;align-items:center;gap:14px;padding:12px 14px;margin-bottom:8px;
+  display:grid;grid-template-columns:26px 1fr;align-items:center;justify-items:start;column-gap:14px;
+  padding:12px 14px;margin-bottom:8px;text-align:left;
   border-radius:18px;background:var(--soft);color:var(--muted);
 }
-.tiers li div{display:flex;flex-direction:column;min-width:0}
+.tiers li div{display:flex;flex-direction:column;align-items:flex-start;min-width:0;margin:0;text-align:left}
 .tiers li b{font-size:15px;font-weight:700}
 .tiers li small{font-size:13px}
 .check{

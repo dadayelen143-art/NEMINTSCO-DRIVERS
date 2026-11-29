@@ -5,7 +5,7 @@ import { supabase } from './supabase'
 import { TRANSLATIONS } from './i18n'
 import { THEME_CSS } from './theme'
 import Support from './Support' // must match the file name Support.jsx exactly (capital S): Vercel is case-sensitive
-import { useMyTeam, TeamCardHome, TeamTab, CaptainBadge, AdminTeams, TEAM_CSS } from './Teams' // Teams.jsx (capital T)
+import { useMyTeam, TeamSackHero, TeamTab, CaptainBadge, AdminTeams, TEAM_CSS } from './Teams' // Teams.jsx (capital T)
 
 const TIERS = [[1700, 0], [1800, 100], [1900, 200], [2000, 300], [2100, 400], [2200, 500]]
 const peso = (n) => '₱' + Number(n || 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -450,6 +450,10 @@ function Driver({ profile, lang }) {
 
       {tab === 'home' && (
         <>
+          {team && (
+            <TeamSackHero team={team} mySap={profile.sap_profile_id} lang={lang} onOpen={() => setTab('team')} />
+          )}
+
           <label className="date">Date<input type="date" value={date} max={todayPH()} onChange={(e) => setDate(e.target.value)} /></label>
 
           <section className="stats">
@@ -490,10 +494,6 @@ function Driver({ profile, lang }) {
             </section>
             {tiersCard('desktop-only')}
           </div>
-
-          {team && (
-            <TeamCardHome team={team} mySap={profile.sap_profile_id} lang={lang} onOpen={() => setTab('team')} />
-          )}
 
           <p className="muted small center">{t.lastUpdated} {updated?.toLocaleTimeString()}. {t.recordsUploaded}</p>
         </>
