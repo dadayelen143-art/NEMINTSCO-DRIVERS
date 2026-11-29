@@ -8,6 +8,8 @@ import Support from './Support' // must match the file name Support.jsx exactly 
 import { useMyTeam, TeamSackHero, TeamTab, CaptainBadge, AdminTeams, TEAM_CSS } from './Teams' // Teams.jsx (capital T)
 
 const TIERS = [[1700, 0], [1800, 100], [1900, 200], [2000, 300], [2100, 400], [2200, 500]]
+const PCT_TIERS = [[3000, 5], [4000, 10]] // [min earnings, bonus %]
+const pctRate = (e) => PCT_TIERS.reduce((r, [min, p]) => (e >= min ? p : r), 0)
 const peso = (n) => '₱' + Number(n || 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 const todayPH = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' })
 const CALL_TEL = '+639176805377'
@@ -39,6 +41,8 @@ const COPY = {
     sub: 'Make today productive and hit your quota.',
     nav: { home: 'Home', tiers: 'Tiers', help: 'Help', profile: 'Profile' },
     call: 'Call customer service',
+    pctBonus: (p) => `${p}% bonus of your earnings`,
+    youGet: 'You get',
     signOut: 'Sign out',
   },
   tl: {
@@ -47,6 +51,8 @@ const COPY = {
     sub: 'Gawing produktibo ang araw mo at abutin ang quota.',
     nav: { home: 'Home', tiers: 'Tiers', help: 'Tulong', profile: 'Profile' },
     call: 'Tawagan ang customer service',
+    pctBonus: (p) => `${p}% bonus ng kita mo`,
+    youGet: 'Makukuha mo',
     signOut: 'Mag-sign out',
   },
   ceb: {
@@ -55,6 +61,8 @@ const COPY = {
     sub: 'Himoa nga produktibo ang adlaw ug maabot ang quota.',
     nav: { home: 'Home', tiers: 'Tiers', help: 'Tabang', profile: 'Profile' },
     call: 'Tawag sa customer service',
+    pctBonus: (p) => `${p}% nga bonus sa imong kita`,
+    youGet: 'Makuha nimo',
     signOut: 'Mag-sign out',
   },
 }
@@ -415,20 +423,33 @@ function Driver({ profile, lang }) {
     <section className={`card tiers-card ${cls}`}>
       <h2>{t.tiers}</h2>
       <ul className="tiers">
+        {[...PCT_TIERS].reverse().map(([min, p]) => {
+          const on = earn >= min
+          const active = pctRate(earn) === p
+          const label = p === 10 ? `${peso(min).replace('.00', '')} and above` : `${peso(min).replace('.00', '')} – ${peso(PCT_TIERS[1][0] - 1).replace('.00', '')}`
+          return (
+            <li key={'p' + min} className={on ? 'on' : ''}>
+              <span className="check" aria-hidden="true">{on ? '✓' : ''}</span>
+              <div>
+                <b>{label}</b>
+                <small>{c.pctBonus(p)}{active ? ` · ${c.youGet} ${peso(earn * p / 100)}` : ''}</small>
+              </div>
+            </li>
+          )
+        })}
         {[...TIERS].reverse().map(([min, b]) => {
           const on = earn >= min
           return (
             <li key={min} className={on ? 'on' : ''}>
               <span className="check" aria-hidden="true">{on ? '✓' : ''}</span>
               <div>
-                <b>{min === 2200 ? '₱2,200 and above' : peso(min).replace('.00', '')}</b>
-                <small>{b === 500 ? '₱500 basic' : b === 0 ? '₱0' : `${peso(b).replace('.00', '')} basic + ${peso(500 - b).replace('.00', '')} cash advance`}</small>
+                <b>{min === 2200 ? `${peso(min).replace('.00', '')} – ${peso(PCT_TIERS[0][0] - 1).replace('.00', '')}` : peso(min).replace('.00', '')}</b>
+                <small>{b === 0 ? '₱0' : `${peso(b).replace('.00', '')} basic`}</small>
               </div>
             </li>
           )
         })}
       </ul>
-      <p className="muted small">{t.cashAdvance}</p>
     </section>
   )
 
