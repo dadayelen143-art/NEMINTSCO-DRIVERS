@@ -7,6 +7,7 @@ import { THEME_CSS } from './theme'
 import Support from './Support' // must match the file name Support.jsx exactly (capital S): Vercel is case-sensitive
 import { useMyTeam, TeamSackHero, TeamTab, CaptainBadge, AdminTeams, TEAM_CSS } from './Teams' // Teams.jsx (capital T)
 import { DelayNotice, KmRange, EXTRAS_CSS } from './DriverExtras' // DriverExtras.jsx (capital D, capital E)
+import AdminRange, { RANGE_CSS } from './AdminRange' // AdminRange.jsx (capital A, capital R)
 
 const TIERS = [[1700, 0], [1800, 100], [1900, 200], [2000, 300], [2100, 400], [2200, 500]]
 const PCT_TIERS = [[2200, 3], [3000, 5], [4000, 10]] // [min earnings, bonus %]
@@ -561,6 +562,7 @@ function Admin({ lang }) {
         onSelect={setTab}
         items={[
           { id: 'drivers', icon: 'users', label: 'Drivers' },
+          { id: 'report', icon: 'list', label: 'Report' },
           { id: 'upload', icon: 'upload', label: 'Upload' },
           { id: 'teams', icon: 'trophy', label: 'Teams' },
         ]}
@@ -573,6 +575,7 @@ function Admin({ lang }) {
       <Greeting lang={lang} name="Admin" sub="Upload data and manage your drivers." />
       <UploadStatus refreshKey={synced} />
       {tab === 'drivers' && <Drivers />}
+      {tab === 'report' && <AdminRange />}
       {tab === 'upload' && <Upload onUploaded={() => setSynced((n) => n + 1)} />}
       {tab === 'teams' && <AdminTeams />}
       {tab === 'create' && (
@@ -591,11 +594,18 @@ function Drivers() {
   const [people, setPeople] = useState([])
   const [q, setQ] = useState('')
   const [loading, setLoading] = useState(true)
-  const [confirm, setConfirm] = useState(null)
+  const [confirm, setConfirm] = useState(null) // 'day' | 'before' | 'range'
   const [beforeCount, setBeforeCount] = useState(0)
   const [deleting, setDeleting] = useState(false)
   const [notice, setNotice] = useState('')
   const [addDriverSap, setAddDriverSap] = useState(null)
+
+  // delete by date range
+  const [delFrom, setDelFrom] = useState(todayPH())
+  const [delTo, setDelTo] = useState(todayPH())
+  const [rangeCount, setRangeCount] = useState(0)
+  const loD = delFrom <= delTo ? delFrom : delTo // dates can be picked in any order
+  const hiD = delFrom <= delTo ? delTo : delFrom
 
   // delete driver
   const [removeFor, setRemoveFor] = useState(null) // { sap, name }
@@ -643,14 +653,38 @@ function Drivers() {
     setBeforeCount(count || 0); setConfirm('before')
   }
 
+  const askRange = async () => {
+    setNotice('')
+    const { count, error } = await supabase.from('orders').select('order_id', { count: 'exact', head: true })
+      .gte('work_date', loD).lte('work_date', hiD)
+    if (error) return setNotice('Could not count orders: ' + error.message)
+    setRangeCount(count || 0); setConfirm('range')
+  }
+
   const doDelete = async () => {
     setDeleting(true); setNotice('')
-    let query = supabase.from('orders').delete({ count: 'exact' })
-    query = confirm === 'day' ? query.eq('work_date', date) : query.lt('work_date', date)
-    const { error, count } = await query
+    let error = null, count = 0
+
+    if (confirm === 'range') {
+      // preferred: SQL function (admin_delete_orders_range), fast and not blocked by row policies
+      const rpc = await supabase.rpc('admin_delete_orders_range', { p_from: loD, p_to: hiD })
+      if (!rpc.error) {
+        count = Number(rpc.data) || 0
+      } else {
+        // fallback: plain delete (needs a delete policy for admins)
+        const res = await supabase.from('orders').delete({ count: 'exact' }).gte('work_date', loD).lte('work_date', hiD)
+        error = res.error; count = res.count || 0
+      }
+    } else {
+      let query = supabase.from('orders').delete({ count: 'exact' })
+      query = confirm === 'day' ? query.eq('work_date', date) : query.lt('work_date', date)
+      const res = await query
+      error = res.error; count = res.count || 0
+    }
+
     setDeleting(false); setConfirm(null)
     if (error) return setNotice('Delete failed: ' + error.message)
-    if (!count) return setNotice('Nothing was deleted. Check your permissions.')
+    if (!count) return setNotice('Nothing was deleted. Check your permissions or the dates.')
     setNotice(`Deleted ${count.toLocaleString()} orders.`)
     load()
   }
@@ -667,6 +701,11 @@ function Drivers() {
     setRemoveFor(null); setRemoveData(false)
     load()
   }
+
+  const confirmTitle =
+    confirm === 'day' ? `Delete ${date}?`
+      : confirm === 'before' ? `Delete before ${date}?`
+        : `Delete ${loD} → ${hiD}?`
 
   return (
     <>
@@ -728,16 +767,25 @@ function Drivers() {
             <button className="del ghost-del" onClick={askBefore}>Delete before {date}</button>
           </div>
         </div>
+
+        {/* delete a custom date range */}
+        <div className="row" style={{ marginTop: 14, alignItems: 'flex-end' }}>
+          <label className="date">From<input type="date" value={delFrom} max={todayPH()} onChange={(e) => setDelFrom(e.target.value)} /></label>
+          <label className="date">To<input type="date" value={delTo} max={todayPH()} onChange={(e) => setDelTo(e.target.value)} /></label>
+          <button className="del" onClick={askRange}>Delete {loD === hiD ? loD : `${loD} → ${hiD}`}</button>
+        </div>
       </section>
 
       {confirm && (
         <div className="overlay" role="dialog" aria-modal="true" onClick={() => !deleting && setConfirm(null)}>
           <div className="modal card" onClick={(e) => e.stopPropagation()}>
-            <h2>{confirm === 'day' ? `Delete ${date}?` : `Delete before ${date}?`}</h2>
+            <h2>{confirmTitle}</h2>
             <p>
               {confirm === 'day'
                 ? <>This permanently deletes <b>{orders.length.toLocaleString()} orders</b> for {date}.</>
-                : <>This permanently deletes <b>{beforeCount.toLocaleString()} orders</b> dated before {date}.</>}
+                : confirm === 'before'
+                  ? <>This permanently deletes <b>{beforeCount.toLocaleString()} orders</b> dated before {date}.</>
+                  : <>This permanently deletes <b>{rangeCount.toLocaleString()} orders</b> from {loD} to {hiD} (both days included).</>}
             </p>
             <div className="row end">
               <button className="ghost" disabled={deleting} onClick={() => setConfirm(null)}>Cancel</button>
@@ -807,7 +855,10 @@ function Upload({ onUploaded }) {
         }
         await supabase.from('upload_log').insert({ rows_count: rows.length })
         onUploaded?.()
-        setMsg(`Done. ${rows.length} orders saved${skipped ? `, ${skipped} rows skipped.` : ''}.`)
+        // show the date span that was saved so it is easy to confirm the right days went in
+        const dates = rows.map((r) => r.work_date).sort()
+        const span = dates.length ? ` Dates: ${dates[0]} to ${dates[dates.length - 1]}.` : ''
+        setMsg(`Done. ${rows.length} orders saved${skipped ? `, ${skipped} rows skipped` : ''}.${span}`)
         setBusy(false); e.target.value = ''
       },
       error: (er) => { setBusy(false); setMsg('Could not read file: ' + er.message) },
@@ -889,6 +940,7 @@ export default function App() {
       <style>{THEME_CSS}</style>
       <style>{TEAM_CSS}</style>
       <style>{EXTRAS_CSS}</style>
+      <style>{RANGE_CSS}</style>
       <AppInner />
     </>
   )
