@@ -6,9 +6,10 @@ import { TRANSLATIONS } from './i18n'
 import { THEME_CSS } from './theme'
 import Support from './Support' // must match the file name Support.jsx exactly (capital S): Vercel is case-sensitive
 import { useMyTeam, TeamSackHero, TeamTab, CaptainBadge, AdminTeams, TEAM_CSS } from './Teams' // Teams.jsx (capital T)
+import { DelayNotice, KmRange, EXTRAS_CSS } from './DriverExtras' // DriverExtras.jsx (capital D, capital E)
 
 const TIERS = [[1700, 0], [1800, 100], [1900, 200], [2000, 300], [2100, 400], [2200, 500]]
-const PCT_TIERS = [[3000, 5], [4000, 10]] // [min earnings, bonus %]
+const PCT_TIERS = [[2200, 3], [3000, 5], [4000, 10]] // [min earnings, bonus %]
 const pctRate = (e) => PCT_TIERS.reduce((r, [min, p]) => (e >= min ? p : r), 0)
 const peso = (n) => '₱' + Number(n || 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 const todayPH = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' })
@@ -426,7 +427,9 @@ function Driver({ profile, lang }) {
         {[...PCT_TIERS].reverse().map(([min, p]) => {
           const on = earn >= min
           const active = pctRate(earn) === p
-          const label = p === 10 ? `${peso(min).replace('.00', '')} and above` : `${peso(min).replace('.00', '')} – ${peso(PCT_TIERS[1][0] - 1).replace('.00', '')}`
+          const f = (n) => peso(n).replace('.00', '')
+          const nxt = PCT_TIERS.find(([m]) => m > min) // next bonus tier, if any
+          const label = nxt ? `${f(min)} – ${f(nxt[0] - 1)}` : `${f(min)} and above`
           return (
             <li key={'p' + min} className={on ? 'on' : ''}>
               <span className="check" aria-hidden="true">{on ? '✓' : ''}</span>
@@ -443,7 +446,7 @@ function Driver({ profile, lang }) {
             <li key={min} className={on ? 'on' : ''}>
               <span className="check" aria-hidden="true">{on ? '✓' : ''}</span>
               <div>
-                <b>{min === 2200 ? `${peso(min).replace('.00', '')} – ${peso(PCT_TIERS[0][0] - 1).replace('.00', '')}` : peso(min).replace('.00', '')}</b>
+                <b>{min === 2200 ? `${peso(min).replace('.00', '')} – ${peso(PCT_TIERS[1][0] - 1).replace('.00', '')}` : peso(min).replace('.00', '')}</b>
                 <small>{b === 0 ? '₱0' : `${peso(b).replace('.00', '')} basic`}</small>
               </div>
             </li>
@@ -471,6 +474,8 @@ function Driver({ profile, lang }) {
 
       {tab === 'home' && (
         <>
+          <DelayNotice lang={lang} />
+
           {team && (
             <TeamSackHero team={team} mySap={profile.sap_profile_id} lang={lang} onOpen={() => setTab('team')} />
           )}
@@ -515,6 +520,8 @@ function Driver({ profile, lang }) {
             </section>
             {tiersCard('desktop-only')}
           </div>
+
+          <KmRange sap={profile.sap_profile_id} lang={lang} refreshKey={updated?.getTime()} />
 
           <p className="muted small center">{t.lastUpdated} {updated?.toLocaleTimeString()}. {t.recordsUploaded}</p>
         </>
@@ -881,6 +888,7 @@ export default function App() {
     <>
       <style>{THEME_CSS}</style>
       <style>{TEAM_CSS}</style>
+      <style>{EXTRAS_CSS}</style>
       <AppInner />
     </>
   )
