@@ -1,42 +1,42 @@
 // src/Teams.jsx  (file name must match exactly: Vercel is case-sensitive)
-// Team rice incentive: the team unlocks rice when combined earnings reach the target in the round.
-// Everyone's earnings count, so strong members can cover for others.
 import { useCallback, useEffect, useId, useState } from 'react'
+import Papa from 'papaparse'
 import { supabase } from './supabase'
 
-/* ---------- rules (from the incentive poster) ---------- */
-const QUOTA = 2500                         // guide: per driver, per day
-const DAYS = 6                             // round length
-const MEMBERS_MAX = 10                     // members per team, NOT counting the captain
-const CAPTAIN_COUNTS = true                // true: the captain's earnings also count toward the team target
-const SHARE = QUOTA * DAYS                 // ₱15,000: one driver's fair share of the round
-const TEAM_TARGET = QUOTA * MEMBERS_MAX * DAYS // ₱150,000: team total that unlocks the rice
+/* ---------- rules ---------- */
+const QUOTA = 2500
+const DAYS = 6
+const MEMBERS_MAX = 10
+const CAPTAIN_COUNTS = true
+const SHARE = QUOTA * DAYS
+const TEAM_TARGET = QUOTA * MEMBERS_MAX * DAYS
 const KG_CAPTAIN = 10
 const KG_MEMBER = 5
-const CAPTAIN_RATE = 10                    // ₱ per operating member, per day, paid to the captain
+const CAPTAIN_RATE = 10
+const OPERATING_MIN = 1700
+const HISTORY_START = '2026-11-18' // captain incentive history starts here, in 6-day rounds (Nov 18-23, Nov 24-29, Nov 30-Dec 5, ...). Use '2026-10-28' to include everything.
 
 const peso = (n) => '₱' + Number(n || 0).toLocaleString('en-PH', { maximumFractionDigits: 0 })
 const todayPH = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' })
 const addDays = (s, n) => { const d = new Date(s + 'T00:00:00'); d.setDate(d.getDate() + n); return d.toLocaleDateString('en-CA') }
 const shortDate = (s) => new Date(s + 'T00:00:00').toLocaleDateString('en-PH', { month: 'short', day: 'numeric' })
 
-/* ---------- copy ---------- */
 const T = {
   en: {
     captain: 'Team Captain',
     capBonus: 'Captain incentive',
-    capRule: `${peso(CAPTAIN_RATE)} per operating member, per day. Absent, day-off or non-operating members are not counted.`,
+    capRule: `${peso(CAPTAIN_RATE)} per operating member (min ${peso(OPERATING_MIN)} earnings), per day.`,
     capOps: (n) => `${n} operating`,
     capRound: 'This round',
-    capNone: 'No days selected',
+    capNone: 'No dates set',
     you: 'You',
     round: 'Round',
     yourShare: 'Your share',
     teamSack: 'Team sack',
     dayOf: (d) => `Day ${d} of ${DAYS}`,
-    teamDone: (kg) => `Target reached! ${kg} kg of rice unlocked for you.`,
+    teamDone: (kg) => `Target reached! ${kg} kg of rice unlocked.`,
     needMore: (left, per, d) => `${left} to go. About ${per} a day for the last ${d} day${d > 1 ? 's' : ''}.`,
-    ended: (e) => `Round ended at ${e}. The ${peso(TEAM_TARGET)} target was not reached.`,
+    ended: (e) => `Round ended. Target not reached.`,
     notStarted: 'Round starts soon.',
     of: 'earned',
     open: 'See team',
@@ -47,69 +47,77 @@ const T = {
     sayClose: (left) => `So close! Only ${left} more! 🤩`,
     sayDone: (kg) => `Yay! ${kg} kg of rice is yours! 🎉`,
     sayMiss: 'We fill it next round! 💛',
-    rule: `The team earns ${peso(TEAM_TARGET)} together in ${DAYS} days. Every member's earnings count, so teammates can cover for each other. Aim for ${peso(QUOTA)} a day each.`,
+    rule: `The team earns ${peso(TEAM_TARGET)} together in ${DAYS} days.`,
+    history: 'Past Incentive History',
   },
   tl: {
     captain: 'Team Captain',
     capBonus: 'Insentibo ng Captain',
-    capRule: `${peso(CAPTAIN_RATE)} kada operating na miyembro, kada araw. Hindi bilang ang absent, day-off o hindi nag-o-operate.`,
+    capRule: `${peso(CAPTAIN_RATE)} kada operating na miyembro (min ${peso(OPERATING_MIN)} kita), kada araw.`,
     capOps: (n) => `${n} operating`,
     capRound: 'Ngayong round',
-    capNone: 'Walang napiling araw',
+    capNone: 'Walang petsa',
     you: 'Ikaw',
     round: 'Round',
     yourShare: 'Bahagi mo',
     teamSack: 'Sako ng team',
     dayOf: (d) => `Araw ${d} ng ${DAYS}`,
-    teamDone: (kg) => `Naabot ang target! Bukas na ang ${kg} kg na bigas para sa iyo.`,
-    needMore: (left, per, d) => `${left} na lang. Mga ${per} kada araw sa natitirang ${d} araw.`,
-    ended: (e) => `Tapos na ang round sa ${e}. Hindi naabot ang ${peso(TEAM_TARGET)} na target.`,
-    notStarted: 'Malapit nang magsimula ang round.',
+    teamDone: (kg) => `Naabot ang target! Bukas na ang ${kg} kg na bigas.`,
+    needMore: (left, per, d) => `${left} na lang.`,
+    ended: (e) => `Tapos na ang round.`,
+    notStarted: 'Malapit nang magsimula.',
     of: 'kita',
     open: 'Tingnan ang team',
     roster: 'Mga miyembro',
-    riceFor: (kg) => `🍚 ${kg} kg na bigas para sa iyo`,
+    riceFor: (kg) => `🍚 ${kg} kg na bigas`,
     sayStart: 'Tulungan mo akong mapuno! 🥺',
     sayHalf: 'Halfway na! Tuloy lang! 💪',
     sayClose: (left) => `Malapit na! ${left} na lang! 🤩`,
-    sayDone: (kg) => `Yehey! Iyo na ang ${kg} kg na bigas! 🎉`,
-    sayMiss: 'Mapupuno natin sa susunod na round! 💛',
-    rule: `Kikita ang team ng ${peso(TEAM_TARGET)} nang magkakasama sa loob ng ${DAYS} araw. Bilang ang kita ng bawat miyembro, kaya puwedeng magtulungan. Layunin ang ${peso(QUOTA)} kada araw bawat isa.`,
+    sayDone: (kg) => `Yehey! Iyo na ang ${kg} kg! 🎉`,
+    sayMiss: 'Mapupuno natin sa susunod! 💛',
+    rule: `Kikita ang team ng ${peso(TEAM_TARGET)} sa loob ng ${DAYS} araw.`,
+    history: 'Kasaysayan ng Insentibo',
   },
   ceb: {
     captain: 'Team Captain',
     capBonus: 'Insentibo sa Captain',
-    capRule: `${peso(CAPTAIN_RATE)} kada operating nga miyembro, kada adlaw. Dili ihap ang absent, day-off o wala nag-operate.`,
+    capRule: `${peso(CAPTAIN_RATE)} kada operating nga miyembro (min ${peso(OPERATING_MIN)} kita), kada adlaw.`,
     capOps: (n) => `${n} operating`,
     capRound: 'Ning round',
-    capNone: 'Walay gipili nga adlaw',
+    capNone: 'Walay petsa',
     you: 'Ikaw',
     round: 'Round',
     yourShare: 'Imong bahin',
     teamSack: 'Sako sa team',
     dayOf: (d) => `Adlaw ${d} sa ${DAYS}`,
-    teamDone: (kg) => `Naabot ang target! Abli na ang ${kg} kg nga bugas para nimo.`,
-    needMore: (left, per, d) => `${left} na lang. Mga ${per} kada adlaw sa nahabilin nga ${d} ka adlaw.`,
-    ended: (e) => `Human na ang round sa ${e}. Wala maabot ang ${peso(TEAM_TARGET)} nga target.`,
-    notStarted: 'Magsugod dayon ang round.',
+    teamDone: (kg) => `Naabot ang target!`,
+    needMore: (left, per, d) => `${left} na lang.`,
+    ended: (e) => `Human na ang round.`,
+    notStarted: 'Magsugod dayon.',
     of: 'kita',
     open: 'Tan-awa ang team',
     roster: 'Mga miyembro',
-    riceFor: (kg) => `🍚 ${kg} kg nga bugas para nimo`,
+    riceFor: (kg) => `🍚 ${kg} kg nga bugas`,
     sayStart: 'Tabangi ko nga mapuno! 🥺',
     sayHalf: 'Tunga na! Padayon! 💪',
     sayClose: (left) => `Hapit na! ${left} na lang! 🤩`,
-    sayDone: (kg) => `Yehey! Imo na ang ${kg} kg nga bugas! 🎉`,
-    sayMiss: 'Mapuno nato sa sunod nga round! 💛',
-    rule: `Ang team mangita og ${peso(TEAM_TARGET)} tingob sulod sa ${DAYS} ka adlaw. Ihap ang kita sa matag miyembro, mao nga puwede magtinabangay. Tumong ang ${peso(QUOTA)} kada adlaw matag usa.`,
+    sayDone: (kg) => `Yehey! Imo na ang ${kg} kg! 🎉`,
+    sayMiss: 'Mapuno nato sa sunod! 💛',
+    rule: `Ang team mangita og ${peso(TEAM_TARGET)} sulod sa ${DAYS} ka adlaw.`,
+    history: 'Kasaysayan sa Insentibo',
   },
 }
 
 /* ---------- data ---------- */
-// cap = { from, to, visible } : captain incentive day range + whether the captain can see it
-function buildTeam(rows, cap = {}) {
+// Rice (team progress, shares, roster dots) uses ONLY the current round's 6 days.
+// Captain history uses EVERY uploaded day, grouped into 6-day rounds.
+function buildTeam(rows) {
   if (!rows || !rows.length) return null
   const today = todayPH()
+  const start = rows[0].start_date
+  const end = addDays(start, DAYS - 1)
+  const inRound = (d) => d >= start && d <= end
+
   const by = new Map()
   rows.forEach((r) => {
     if (!by.has(r.sap_profile_id)) {
@@ -121,31 +129,58 @@ function buildTeam(rows, cap = {}) {
     const state = hit ? 'hit' : date < today ? 'miss' : date === today ? 'today' : 'future'
     by.get(r.sap_profile_id).days.push({ date, earn, hit, state })
   })
+
   const members = [...by.values()].map((m) => {
-    const earn = m.days.reduce((s, d) => s + d.earn, 0)
-    return { ...m, earn, share: Math.min(1, earn / SHARE), hits: m.days.filter((d) => d.hit).length }
+    const allDays = [...m.days].sort((a, b) => (a.date < b.date ? -1 : 1))
+    const days = allDays.filter((d) => inRound(d.date))
+    const earn = days.reduce((s, d) => s + d.earn, 0)
+    return { ...m, allDays, days, earn, share: Math.min(1, earn / SHARE), hits: days.filter((d) => d.hit).length }
   })
+
   const totalEarn = members.filter((m) => CAPTAIN_COUNTS || !m.isCaptain).reduce((s, m) => s + m.earn, 0)
   const first = members[0].days
-  const start = rows[0].start_date
-  const end = first[first.length - 1].date
   const daysLeft = first.filter((d) => d.date >= today).length
   const left = Math.max(0, TEAM_TARGET - totalEarn)
-  // captain incentive: ₱10 x members who operated that day (earned something). Captain not counted.
-  // Only the days the admin picked (cap.from .. cap.to) are included. Empty = whole round.
+
+  // captain incentive history: continuous timeline over all uploaded data
   const nonCap = members.filter((m) => !m.isCaptain)
-  const inRange = (d) => (!cap.from || d >= cap.from) && (!cap.to || d <= cap.to)
-  const captainDays = first
-    .map((d, i) => {
-      const ops = nonCap.filter((m) => m.days[i].earn > 0).length
-      return { date: d.date, ops, bonus: ops * CAPTAIN_RATE, future: d.date > today }
-    })
-    .filter((d) => inRange(d.date))
+  const allDates = members.flatMap((m) => m.allDays.map((d) => d.date)).sort()
+  const latestDate = allDates[allDates.length - 1] || today
+  const lastData = latestDate > today ? latestDate : today
+  const spanDays = Math.max(1, Math.round((new Date(lastData + 'T00:00:00') - new Date(HISTORY_START + 'T00:00:00')) / 86400000) + 1)
+  const totalDays = Math.ceil(spanDays / DAYS) * DAYS // finish the last round so it shows all 6 days
+
+  const captainDays = []
+  if (lastData >= HISTORY_START) {
+    for (let i = 0; i < totalDays; i++) {
+      const dateStr = addDays(HISTORY_START, i)
+      const ops = nonCap.filter((m) => {
+        const dayData = m.allDays.find((d) => d.date === dateStr)
+        return dayData && dayData.earn >= OPERATING_MIN
+      }).length
+      captainDays.push({ date: dateStr, ops, bonus: ops * CAPTAIN_RATE, future: dateStr > today })
+    }
+  }
   const captainTotal = captainDays.reduce((s, d) => s + d.bonus, 0)
+
+  const rounds = []
+  for (let i = 0; i < captainDays.length; i += DAYS) {
+    const chunk = captainDays.slice(i, i + DAYS)
+    if (chunk.length) {
+      rounds.push({
+        roundNo: rounds.length + 1,
+        start: chunk[0].date,
+        end: chunk[chunk.length - 1].date,
+        days: chunk,
+        total: chunk.reduce((sum, d) => sum + d.bonus, 0),
+      })
+    }
+  }
+
   return {
+    id: rows[0].team_id,
     name: rows[0].team_name,
-    start, end, members, totalEarn, left, captainDays, captainTotal,
-    capVisible: !!cap.visible, capFrom: cap.from || null, capTo: cap.to || null,
+    start, end, members, totalEarn, left, captainDays, captainTotal, rounds,
     pct: Math.min(1, totalEarn / TEAM_TARGET),
     reached: totalEarn >= TEAM_TARGET,
     ended: today > end,
@@ -155,32 +190,60 @@ function buildTeam(rows, cap = {}) {
   }
 }
 
-function useTeamRows(teamId, tick = 0) {
-  const [team, setTeam] = useState(null)
+function useAllTeamsData(tick = 0) {
+  const [teamsData, setTeamsData] = useState({})
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+
   const load = useCallback(async () => {
-    if (!teamId) return setTeam(null)
-    const [r, c] = await Promise.all([
-      supabase.rpc('team_daily', { p_team_id: teamId }),
-      supabase.rpc('team_cap_settings', { p_team_id: teamId }),
-    ])
-    const s = Array.isArray(c.data) ? c.data[0] : c.data
-    setTeam(buildTeam(r.data, { from: s?.cap_from || null, to: s?.cap_to || null, visible: !!s?.cap_visible }))
-  }, [teamId])
+    const { data: teams } = await supabase.from('teams').select('*').order('created_at')
+    if (!teams) return setLoading(false)
+
+    let firstErr = ''
+    const promises = teams.map(async (tm) => {
+      const { data, error } = await supabase.rpc('team_daily', { p_team_id: tm.id })
+      if (error && !firstErr) firstErr = error.message
+      let built = null
+      try { built = buildTeam(data) } catch (e) { if (!firstErr) firstErr = e.message }
+      return { id: tm.id, data: built }
+    })
+
+    const results = await Promise.all(promises)
+    const dict = {}
+    results.forEach((res) => { if (res.data) dict[res.id] = res.data })
+
+    setTeamsData(dict)
+    setError(firstErr)
+    setLoading(false)
+  }, [])
+
   useEffect(() => {
     load()
     const t = setInterval(load, 60000)
     return () => clearInterval(t)
   }, [load, tick])
-  return team
+
+  return { teamsData, loading, error, reload: load }
 }
 
 /** For drivers: finds their team (if any) and its progress. */
 export function useMyTeam() {
-  const [teamId, setTeamId] = useState(undefined)
-  useEffect(() => {
-    supabase.rpc('my_team_id').then(({ data }) => setTeamId(data || null))
+  const [team, setTeam] = useState(null)
+
+  const load = useCallback(async () => {
+    const { data: id } = await supabase.rpc('my_team_id')
+    if (!id) return setTeam(null)
+    const { data } = await supabase.rpc('team_daily', { p_team_id: id })
+    setTeam(buildTeam(data))
   }, [])
-  return useTeamRows(teamId)
+
+  useEffect(() => {
+    load()
+    const t = setInterval(load, 60000)
+    return () => clearInterval(t)
+  }, [load])
+
+  return team
 }
 
 /* ---------- illustration: rice sack that fills up ---------- */
@@ -191,8 +254,7 @@ export function RiceSack({ pct = 0, label = '', size = 96, mood = 'happy' }) {
   const id = useId().replace(/:/g, '')
   const p = Math.max(0, Math.min(1, pct))
   return (
-    <svg className={'sack' + (p >= 1 ? ' full' : '')} width={size} height={size * 1.15} viewBox="0 0 100 120"
-      role="img" aria-label={`${Math.round(p * 100)}%`}>
+    <svg className={'sack' + (p >= 1 ? ' full' : '')} width={size} height={size * 1.15} viewBox="0 0 100 120" role="img" aria-label={`${Math.round(p * 100)}%`}>
       <defs><clipPath id={id}><path d={SACK} /></clipPath></defs>
       <path d={SACK} fill="var(--sack-empty)" />
       <g clipPath={`url(#${id})`}>
@@ -207,12 +269,7 @@ export function RiceSack({ pct = 0, label = '', size = 96, mood = 'happy' }) {
       <path d={SACK} fill="none" stroke="var(--sack-line)" strokeWidth="3" strokeLinejoin="round" />
       <path d="M36.5 27 Q50 34 63.5 27" fill="none" stroke="var(--sack-rope)" strokeWidth="4" strokeLinecap="round" />
       <path d="M40 14 Q36 6 33 9 M60 14 Q64 6 67 9" fill="none" stroke="var(--sack-line)" strokeWidth="3" strokeLinecap="round" />
-      {label && (
-        <>
-          <rect x="27" y="56" width="46" height="24" rx="8" fill="rgba(255,255,255,.92)" />
-          <text x="50" y="73" textAnchor="middle" fontSize="14" fontWeight="800" fill="#6B4A1B">{label}</text>
-        </>
-      )}
+      {label && (<><rect x="27" y="56" width="46" height="24" rx="8" fill="rgba(255,255,255,.92)" /><text x="50" y="73" textAnchor="middle" fontSize="14" fontWeight="800" fill="#6B4A1B">{label}</text></>)}
       <circle cx="40" cy="95" r="2.4" fill="#6B4A1B" /><circle cx="60" cy="95" r="2.4" fill="#6B4A1B" />
       <path d={mood === 'sad' ? 'M45 103 Q50 98 55 103' : mood === 'wow' ? 'M46 99 Q50 109 54 99 Z' : 'M45 99 Q50 104 55 99'}
         fill={mood === 'wow' ? '#6B4A1B' : 'none'} stroke="#6B4A1B" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
@@ -226,8 +283,7 @@ function DayDots({ days }) {
   return (
     <span className="dots" role="list">
       {days.map((d, i) => (
-        <i key={d.date} role="listitem" className={'dot-' + d.state}
-          title={`${shortDate(d.date)} · ${peso(d.earn)}`}>
+        <i key={d.date} role="listitem" className={'dot-' + d.state} title={`${shortDate(d.date)} · ${peso(d.earn)}`}>
           {d.state === 'hit' ? '✓' : i + 1}
         </i>
       ))}
@@ -301,30 +357,59 @@ function statusLine(team, me, lang) {
   return { tone: '', text: t.needMore(peso(team.left), peso(team.perDay), team.daysLeft) }
 }
 
-function CaptainBonus({ team, lang }) {
+/* ---------- captain incentive history (rounds) ---------- */
+function CaptainHistory({ team, lang }) {
   const t = T[lang] || T.en
-  const days = team.captainDays
-  const range = days.length ? `${shortDate(days[0].date)} – ${shortDate(days[days.length - 1].date)}` : null
+  const rounds = team.rounds || []
+  const [activeIdx, setActiveIdx] = useState(rounds.length - 1) // default: latest round
+
+  useEffect(() => {
+    setActiveIdx(rounds.length - 1)
+  }, [rounds.length])
+
+  if (!rounds.length) return null
+  const activeRound = rounds[activeIdx] || rounds[0]
+
   return (
-    <div className="cap-bonus">
-      <div className="cb-head">
-        <span aria-hidden="true">👑</span>
+    <section className="card team" style={{ marginTop: 20 }}>
+      <div className="team-head" style={{ borderBottom: '1px solid var(--edge)', paddingBottom: 10, marginBottom: 14 }}>
         <div>
-          <b>{t.capBonus}</b>
-          <span className="muted small">{range || t.capNone}</span>
+          <h2>👑 {t.history}</h2>
+          <span className="muted small">Review past rounds and operating bonuses.</span>
         </div>
-        <strong className="cb-total">{peso(team.captainTotal)}</strong>
       </div>
-      <ul className="cb-days">
-        {days.map((d) => (
-          <li key={d.date} className={d.future ? 'future' : ''}>
-            <span>{shortDate(d.date)} · {d.future ? '–' : t.capOps(d.ops)}</span>
-            <b>{d.future ? '–' : peso(d.bonus)}</b>
-          </li>
-        ))}
-      </ul>
-      <p className="muted small">{t.capRule}</p>
-    </div>
+
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+        <div style={{ display: 'flex', gap: '8px', overflowX: 'auto', paddingBottom: '8px' }}>
+          {rounds.map((r, i) => (
+            <button
+              key={i}
+              type="button"
+              className={`mini ${i === activeIdx ? 'primary' : 'ghost'}`}
+              onClick={() => setActiveIdx(i)}
+              style={{ whiteSpace: 'nowrap' }}
+            >
+              R{r.roundNo}: {shortDate(r.start)} - {shortDate(r.end)}
+            </button>
+          ))}
+        </div>
+
+        <div style={{ background: 'var(--glass)', borderRadius: '12px', padding: '14px', border: '1px solid var(--edge)' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 'bold', fontSize: '14px', marginBottom: '10px' }}>
+            <span>Round {activeRound.roundNo} ({shortDate(activeRound.start)} – {shortDate(activeRound.end)})</span>
+            <span style={{ color: 'var(--green)' }}>{peso(activeRound.total)}</span>
+          </div>
+          <ul className="cb-days" style={{ margin: 0 }}>
+            {activeRound.days.map((d) => (
+              <li key={d.date} className={d.future ? 'future' : ''} style={{ padding: '8px 10px', fontSize: '13px' }}>
+                <span>{shortDate(d.date)} · {d.future ? '–' : t.capOps(d.ops)}</span>
+                <b>{d.future ? '–' : peso(d.bonus)}</b>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </div>
+    </section>
   )
 }
 
@@ -337,9 +422,9 @@ export function TeamSackHero({ team, mySap, lang, onOpen }) {
   const mood = team.reached ? 'wow' : team.pct < 0.3 ? 'sad' : 'happy'
   const say = team.reached ? t.sayDone(kg)
     : team.ended ? t.sayMiss
-    : team.pct >= 0.8 ? t.sayClose(peso(team.left))
-    : team.pct >= 0.5 ? t.sayHalf
-    : t.sayStart
+      : team.pct >= 0.8 ? t.sayClose(peso(team.left))
+        : team.pct >= 0.5 ? t.sayHalf
+          : t.sayStart
   return (
     <section className={'card sack-hero' + (team.reached ? ' done' : '')}>
       <span className="hero-deco d1" aria-hidden="true">🌾</span>
@@ -364,69 +449,170 @@ export function TeamSackHero({ team, mySap, lang, onOpen }) {
   )
 }
 
-/* ---------- driver: compact card on the Home tab (no longer used by App, kept for reuse) ---------- */
-export function TeamCardHome({ team, mySap, lang, onOpen }) {
-  const t = T[lang] || T.en
-  const me = team.members.find((m) => m.sap === mySap)
-  const st = statusLine(team, me, lang)
-  return (
-    <section className="card team home-team">
-      <div className="ht-row">
-        <RiceSack pct={team.pct} label={me ? `${me.isCaptain ? KG_CAPTAIN : KG_MEMBER}kg` : ''} size={84} />
-        <div className="ht-copy">
-          <h2>{team.name}</h2>
-          <div className="ht-meta">
-            {me?.isCaptain && <CaptainBadge lang={lang} />}
-            <span className="muted small">{team.dayNo ? t.dayOf(Math.min(DAYS, team.dayNo)) : t.notStarted} · {shortDate(team.start)}–{shortDate(team.end)}</span>
-          </div>
-          <TeamProgress team={team} lang={lang} />
-        </div>
-      </div>
-      <p className={'status ' + st.tone}>{st.text}</p>
-      {me?.isCaptain && team.capVisible && <p className="cap-line">👑 {t.capBonus}: <b>{peso(team.captainTotal)}</b></p>}
-      <button type="button" className="ghost mini" onClick={onOpen}>{t.open}</button>
-    </section>
-  )
-}
-
 /* ---------- driver: full Team tab ---------- */
 export function TeamTab({ team, mySap, lang }) {
   const t = T[lang] || T.en
   const me = team.members.find((m) => m.sap === mySap)
   const st = statusLine(team, me, lang)
   return (
-    <section className="card team">
-      <div className="team-head">
-        <div>
-          <h2>{team.name}</h2>
-          <span className="muted small">{t.round}: {shortDate(team.start)} – {shortDate(team.end)}</span>
+    <>
+      <section className="card team">
+        <div className="team-head">
+          <div>
+            <h2>{team.name}</h2>
+            <span className="muted small">{t.round}: {shortDate(team.start)} – {shortDate(team.end)}</span>
+          </div>
+          {me?.isCaptain && <CaptainBadge lang={lang} />}
         </div>
-        {me?.isCaptain && <CaptainBadge lang={lang} />}
-      </div>
-      <TeamSacks team={team} me={me} lang={lang} />
-      <TeamProgress team={team} lang={lang} />
-      <p className={'status ' + st.tone}>{st.text}</p>
-      <p className="muted small">{t.rule}</p>
-      {me?.isCaptain && team.capVisible && <CaptainBonus team={team} lang={lang} />}
-      <h3 className="roster-title">{t.roster}</h3>
-      <Roster team={team} mySap={mySap} lang={lang} />
-    </section>
+        <TeamSacks team={team} me={me} lang={lang} />
+        <TeamProgress team={team} lang={lang} />
+        <p className={'status ' + st.tone}>{st.text}</p>
+        <p className="muted small">{t.rule}</p>
+
+        <h3 className="roster-title">{t.roster}</h3>
+        <Roster team={team} mySap={mySap} lang={lang} />
+      </section>
+
+      {/* captain incentive history: captain only */}
+      {me?.isCaptain && <CaptainHistory team={team} lang={lang} />}
+    </>
   )
 }
 
 /* ================= ADMIN ================= */
-function TeamAdminCard({ t: tm, mems, free, drivers, reload, tick, setNotice }) {
-  const team = useTeamRows(tm.id, tick)
+const downloadCSV = (teamName, captainDays) => {
+  const headers = ['Date', 'Operating Members', 'Incentive Amount (PHP)']
+  const rows = captainDays.map((d) => [d.date, d.future ? 0 : d.ops, d.future ? 0 : d.bonus])
+  const csvContent = [headers.join(','), ...rows.map((e) => e.join(','))].join('\n')
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.setAttribute('download', `${teamName.replace(/\s+/g, '_')}_Captain_Incentive.csv`)
+  document.body.appendChild(link)
+  link.click()
+  document.body.removeChild(link)
+}
+
+const captainName = (team) => team.members.find((m) => m.isCaptain)?.name || '(no captain)'
+
+const saveCsv = (rows, filename) => {
+  const blob = new Blob([Papa.unparse(rows)], { type: 'text/csv;charset=utf-8;' })
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(blob)
+  link.setAttribute('download', filename)
+  document.body.appendChild(link)
+  link.click()
+  document.body.removeChild(link)
+}
+
+// daily detail for every team / captain
+const downloadAllTeamsCSV = (teamsData) => {
+  const rows = []
+  Object.values(teamsData).forEach((team) => {
+    if (!team) return
+    team.captainDays.forEach((d) => {
+      rows.push({
+        Team: team.name, Captain: captainName(team), Date: d.date,
+        'Operating Members': d.future ? 0 : d.ops, 'Incentive Amount (PHP)': d.future ? 0 : d.bonus,
+      })
+    })
+  })
+  saveCsv(rows, 'All_Teams_Captain_Incentives_Daily.csv')
+}
+
+/* ---------- admin: past incentives of every captain, by round ---------- */
+function AdminCaptainSummary({ teamsData }) {
+  const teams = Object.values(teamsData).filter(Boolean)
+  const nRounds = Math.max(0, ...teams.map((t) => t.rounds.length))
+  const [sel, setSel] = useState('all') // 'all' or a round index
+  if (!teams.length || !nRounds) return null
+
+  const meta = Array.from({ length: nRounds }, (_, i) => {
+    const r = teams.find((t) => t.rounds[i]).rounds[i]
+    return { i, start: r.start, end: r.end, label: `R${i + 1}: ${shortDate(r.start)} - ${shortDate(r.end)}` }
+  })
+  const visible = sel === 'all' ? meta : [meta[Number(sel)]].filter(Boolean)
+
+  const cell = (t, i) => {
+    const r = t.rounds[i]
+    return {
+      total: r ? r.total : 0,
+      ops: r ? r.days.reduce((s, d) => s + (d.future ? 0 : d.ops), 0) : 0,
+    }
+  }
+  const rows = teams.map((t) => {
+    const per = visible.map((m) => cell(t, m.i))
+    return { team: t.name, captain: captainName(t), per, total: per.reduce((s, c) => s + c.total, 0) }
+  })
+  const grand = rows.reduce((s, r) => s + r.total, 0)
+
+  const exportSummary = () => {
+    const out = []
+    teams.forEach((t) => visible.forEach((m) => {
+      const c = cell(t, m.i)
+      out.push({
+        Team: t.name, Captain: captainName(t), Round: `R${m.i + 1}`, From: m.start, To: m.end,
+        'Operating member-days': c.ops, 'Incentive (PHP)': c.total,
+      })
+    }))
+    saveCsv(out, sel === 'all' ? 'Captain_Incentives_All_Rounds.csv' : `Captain_Incentives_R${Number(sel) + 1}.csv`)
+  }
+
+  return (
+    <section className="card team">
+      <div className="team-head">
+        <div>
+          <h2>👑 Captain incentives by round</h2>
+          <span className="muted small">{peso(CAPTAIN_RATE)} per operating member (min {peso(OPERATING_MIN)}) per day. Past and current rounds.</span>
+        </div>
+      </div>
+
+      <div className="row">
+        <label className="date">Round
+          <select value={sel} onChange={(e) => setSel(e.target.value)}>
+            <option value="all">All rounds</option>
+            {meta.map((m) => <option key={m.i} value={m.i}>{m.label}</option>)}
+          </select>
+        </label>
+        <button type="button" className="primary" onClick={exportSummary}>Export captains (CSV)</button>
+        <button type="button" className="ghost" onClick={() => downloadAllTeamsCSV(teamsData)}>Export daily detail (CSV)</button>
+      </div>
+
+      <div style={{ overflowX: 'auto' }}>
+        <table className="tbl">
+          <thead>
+            <tr>
+              <th>Team</th><th>Captain</th>
+              {visible.map((m) => <th key={m.i} className="num">{m.label}</th>)}
+              <th className="num">Total</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.team}>
+                <td data-label="Team">{r.team}</td>
+                <td data-label="Captain">{r.captain}</td>
+                {r.per.map((c, k) => <td key={k} data-label={visible[k].label} className="num">{peso(c.total)}</td>)}
+                <td data-label="Total" className="num earn"><b>{peso(r.total)}</b></td>
+              </tr>
+            ))}
+            <tr>
+              <td colSpan={2 + visible.length}><b>All captains</b></td>
+              <td className="num earn"><b>{peso(grand)}</b></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  )
+}
+
+function TeamAdminCard({ t: tm, team, mems, free, drivers, reload, setNotice }) {
   const [add, setAdd] = useState('')
   const nameOf = (sap) => drivers.find((d) => d.sap_profile_id === sap)?.full_name || sap
   const memberCount = mems.filter((m) => !m.is_captain).length
   const full = memberCount >= MEMBERS_MAX
-
-  // captain incentive: which days count + whether the captain can see it
-  const [capFrom, setCapFrom] = useState(tm.cap_from || '')
-  const [capTo, setCapTo] = useState(tm.cap_to || '')
-  useEffect(() => { setCapFrom(tm.cap_from || ''); setCapTo(tm.cap_to || '') }, [tm.cap_from, tm.cap_to])
-  const capDirty = capFrom !== (tm.cap_from || '') || capTo !== (tm.cap_to || '')
 
   const run = async (p, ok) => {
     const { error } = await p
@@ -435,24 +621,14 @@ function TeamAdminCard({ t: tm, mems, free, drivers, reload, tick, setNotice }) 
     reload()
   }
 
-  const saveCap = (from, to) => {
-    if (from && to && from > to) return setNotice('"From" must be on or before "To".')
-    run(supabase.from('teams').update({ cap_from: from || null, cap_to: to || null }).eq('id', tm.id), 'Captain incentive days saved.')
-  }
-  const toggleCap = (v) => run(
-    supabase.from('teams').update({ cap_visible: v }).eq('id', tm.id),
-    v ? 'The captain can now see the incentive.' : 'Incentive hidden from the captain.')
-
   const addMember = () => add && run(supabase.from('team_members').insert({ team_id: tm.id, sap_profile_id: add }), 'Member added.').then(() => setAdd(''))
-  const remove = (sap) => window.confirm(`Remove ${nameOf(sap)} from ${tm.name}?`) &&
-    run(supabase.from('team_members').delete().eq('sap_profile_id', sap), 'Member removed.')
+  const remove = (sap) => window.confirm(`Remove ${nameOf(sap)} from ${tm.name}?`) && run(supabase.from('team_members').delete().eq('sap_profile_id', sap), 'Member removed.')
   const makeCaptain = async (sap) => {
     const a = await supabase.from('team_members').update({ is_captain: false }).eq('team_id', tm.id)
     if (a.error) return setNotice('Failed: ' + a.error.message)
     run(supabase.from('team_members').update({ is_captain: true }).eq('sap_profile_id', sap), `${nameOf(sap)} is now the captain.`)
   }
-  const delTeam = () => window.confirm(`Delete team "${tm.name}"? Members are released, no earnings are touched.`) &&
-    run(supabase.from('teams').delete().eq('id', tm.id), 'Team deleted.')
+  const delTeam = () => window.confirm(`Delete team "${tm.name}"?`) && run(supabase.from('teams').delete().eq('id', tm.id), 'Team deleted.')
 
   return (
     <section className="card team">
@@ -469,22 +645,15 @@ function TeamAdminCard({ t: tm, mems, free, drivers, reload, tick, setNotice }) 
         {team && <RiceSack pct={team.pct} label="TEAM" size={64} />}
       </div>
 
+      {!team && <p className="muted small">No data for this team yet. Check the team_daily SQL function and the round dates.</p>}
+
       {team && (
         <details className="cb-det">
-          <summary>👑 Captain incentive · {peso(team.captainTotal)} · {team.capVisible ? 'visible to captain' : 'hidden from captain'}</summary>
-          <div className="cap-admin">
-            <div className="row">
-              <label className="date">From<input type="date" value={capFrom} min={team.start} max={team.end} onChange={(e) => setCapFrom(e.target.value)} /></label>
-              <label className="date">To<input type="date" value={capTo} min={team.start} max={team.end} onChange={(e) => setCapTo(e.target.value)} /></label>
-              <button type="button" className="primary" disabled={!capDirty} onClick={() => saveCap(capFrom, capTo)}>Save days</button>
-              <button type="button" className="ghost" onClick={() => { setCapFrom(''); setCapTo(''); saveCap('', '') }}>Whole round</button>
-            </div>
-            <label className="cap-toggle">
-              <input type="checkbox" checked={team.capVisible} onChange={(e) => toggleCap(e.target.checked)} />
-              Show this to the captain
-            </label>
-          </div>
-          <CaptainBonus team={team} lang="en" />
+          <summary style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span>👑 Captain incentive · {peso(team.captainTotal)}</span>
+            <button type="button" className="mini ghost" onClick={(e) => { e.preventDefault(); downloadCSV(tm.name, team.captainDays) }}>Export CSV</button>
+          </summary>
+          <CaptainHistory team={team} lang="en" />
         </details>
       )}
 
@@ -524,11 +693,15 @@ export function AdminTeams() {
   const [form, setForm] = useState({ name: '', captain: '', picks: [] })
   const [q, setQ] = useState('')
   const [busy, setBusy] = useState(false)
-  const roundStart = teams[0]?.start_date || null           // one shared round for every team
+  const roundStart = teams[0]?.start_date || null // one shared round for every team
   const [startInput, setStartInput] = useState(todayPH())
+
+  const { teamsData, loading: teamsLoading, error: dataError } = useAllTeamsData(tick)
+
   useEffect(() => { if (roundStart) setStartInput(roundStart) }, [roundStart])
 
   const reload = useCallback(async () => {
+    setLoading(true)
     const [a, b, c] = await Promise.all([
       supabase.from('teams').select('*').order('created_at'),
       supabase.from('team_members').select('*'),
@@ -609,10 +782,14 @@ export function AdminTeams() {
 
       <div className="row">
         <button type="button" className="primary" onClick={() => setOpen((o) => !o)}>{open ? 'Close' : '+ New team'}</button>
+        <button type="button" className="ghost" onClick={() => downloadAllTeamsCSV(teamsData)}>Export daily detail</button>
         <button type="button" className="ghost" onClick={reload}>Refresh</button>
       </div>
 
       {notice && <p className="card notice">{notice}</p>}
+      {dataError && <p className="card notice">Could not load team data (team_daily): {dataError}</p>}
+
+      {!teamsLoading && <AdminCaptainSummary teamsData={teamsData} />}
 
       {open && (
         <form className="card team" onSubmit={create}>
@@ -650,10 +827,10 @@ export function AdminTeams() {
         </form>
       )}
 
-      {loading ? <p className="muted">Loading…</p> : !teams.length && !open ? (
+      {loading || teamsLoading ? <p className="muted">Loading teams…</p> : !teams.length && !open ? (
         <p className="card muted">No teams yet. Tap “+ New team” to pick a captain and their members.</p>
       ) : teams.map((tm) => (
-        <TeamAdminCard key={tm.id} t={tm} tick={tick} reload={reload} setNotice={setNotice}
+        <TeamAdminCard key={tm.id} t={tm} team={teamsData[tm.id]} reload={reload} setNotice={setNotice}
           mems={members.filter((m) => m.team_id === tm.id)} free={free} drivers={drivers} />
       ))}
     </>

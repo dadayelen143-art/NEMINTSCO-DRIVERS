@@ -4,7 +4,9 @@ import Papa from 'papaparse'
 import { supabase } from './supabase'
 import { TRANSLATIONS } from './i18n'
 import { THEME_CSS } from './theme'
+import { XMAS_CSS, XmasScene, isXmas, XMAS_GREET } from './Christmas' // Christmas.jsx (capital C)
 import Support from './Support' // must match the file name Support.jsx exactly (capital S): Vercel is case-sensitive
+import CaptainReport from './CaptainReport'
 import { useMyTeam, TeamSackHero, TeamTab, CaptainBadge, AdminTeams, TEAM_CSS } from './Teams' // Teams.jsx (capital T)
 import { DelayNotice, KmRange, EXTRAS_CSS } from './DriverExtras' // DriverExtras.jsx (capital D, capital E)
 import AdminRange, { RANGE_CSS } from './AdminRange' // AdminRange.jsx (capital A, capital R)
@@ -41,7 +43,7 @@ const COPY = {
     greet: ['Good morning', 'Good afternoon', 'Good evening'],
     hello: 'Hello',
     sub: 'Make today productive and hit your quota.',
-    nav: { home: 'Home', tiers: 'Tiers', help: 'Help', profile: 'Profile' },
+    nav: { home: 'Home', tiers: 'Tiers', km: 'Km', help: 'Help', profile: 'Profile' },
     call: 'Call customer service',
     pctBonus: (p) => `${p}% bonus of your earnings`,
     youGet: 'You get',
@@ -51,7 +53,7 @@ const COPY = {
     greet: ['Magandang umaga', 'Magandang hapon', 'Magandang gabi'],
     hello: 'Kumusta',
     sub: 'Gawing produktibo ang araw mo at abutin ang quota.',
-    nav: { home: 'Home', tiers: 'Tiers', help: 'Tulong', profile: 'Profile' },
+    nav: { home: 'Home', tiers: 'Tiers', km: 'Km', help: 'Tulong', profile: 'Profile' },
     call: 'Tawagan ang customer service',
     pctBonus: (p) => `${p}% bonus ng kita mo`,
     youGet: 'Makukuha mo',
@@ -61,7 +63,7 @@ const COPY = {
     greet: ['Maayong buntag', 'Maayong hapon', 'Maayong gabii'],
     hello: 'Kumusta',
     sub: 'Himoa nga produktibo ang adlaw ug maabot ang quota.',
-    nav: { home: 'Home', tiers: 'Tiers', help: 'Tabang', profile: 'Profile' },
+    nav: { home: 'Home', tiers: 'Tiers', km: 'Km', help: 'Tabang', profile: 'Profile' },
     call: 'Tawag sa customer service',
     pctBonus: (p) => `${p}% nga bonus sa imong kita`,
     youGet: 'Makuha nimo',
@@ -225,8 +227,8 @@ function Greeting({ lang, name, sub, badge }) {
   return (
     <section className="greet">
       <div className="greet-copy">
-        <span className="greet-kicker">{c.greet[greetIdx()]}</span>
-        <h1>{c.hello}, {name} <span aria-hidden="true">👋</span></h1>
+        <span className="greet-kicker">{c.greet[greetIdx()]}{isXmas() ? ` · ${XMAS_GREET[lang] || XMAS_GREET.en}` : ''}</span>
+        <h1>{c.hello}, {name} <span aria-hidden="true">{isXmas() ? '🎄' : '👋'}</span></h1>
         {badge}
         <p>{sub}</p>
       </div>
@@ -313,6 +315,7 @@ function AppInner() {
             )}
           </div>
         </header>
+        {isXmas() && <XmasScene />}
         {profile.missing
           ? <p className="card">Your account isn't set up yet. Please contact your dispatcher.</p>
           : isAdmin ? <Admin lang={lang} /> : <Driver profile={profile} lang={lang} />}
@@ -341,6 +344,7 @@ function Login({ theme, setTheme, lang, setLang }) {
         <ThemeToggle theme={theme} setTheme={setTheme} />
       </div>
       <section className="login-copy">
+        {isXmas() && <XmasScene />}
         <span className="logo big-logo" aria-hidden="true">🚕</span>
         <h1 className="brand">Earn <span className="accent">Smarter.</span><br />Hit your <span className="accent">quota.</span></h1>
         <p className="muted lead">Sign in to see today's earnings, kilometers and how close you are to the next tier. Powered by NEMINTSCO-GSM</p>
@@ -465,6 +469,7 @@ function Driver({ profile, lang }) {
         items={[
           { id: 'home', icon: 'home', label: c.nav.home },
           { id: 'tiers', icon: 'list', label: c.nav.tiers },
+          { id: 'km', icon: 'pin', label: c.nav.km },
           ...(team ? [{ id: 'team', icon: 'trophy', label: 'Team' }] : []),
           { id: 'help', icon: 'help', label: c.nav.help },
           { id: 'profile', icon: 'user', label: c.nav.profile },
@@ -529,6 +534,8 @@ function Driver({ profile, lang }) {
       )}
 
       {tab === 'tiers' && tiersCard()}
+
+      {tab === 'km' && <KmRange sap={profile.sap_profile_id} lang={lang} refreshKey={updated?.getTime()} />}
 
       {tab === 'team' && team && <TeamTab team={team} mySap={profile.sap_profile_id} lang={lang} />}
 
@@ -941,6 +948,7 @@ export default function App() {
       <style>{TEAM_CSS}</style>
       <style>{EXTRAS_CSS}</style>
       <style>{RANGE_CSS}</style>
+      {isXmas() && <style>{XMAS_CSS}</style>}
       <AppInner />
     </>
   )
